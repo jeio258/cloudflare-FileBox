@@ -102,44 +102,76 @@ npm run deploy
 
 ---
 
-### 方式二：Cloudflare Dashboard Git 集成（自动部署）
+### 方式二：Cloudflare Pages 部署
 
-#### 1. Fork 本项目到自己的 GitHub
+#### 1. 前置条件
 
-#### 2. 在 Cloudflare Dashboard 操作
+- Cloudflare 账号
+- Node.js 18+
+- 已创建 D1 数据库与 R2 存储桶（可沿用 Workers 那套，也可新建）
 
-1. 进入 **Workers & Pages** → **创建** → **Pages** → **连接到 Git**
-2. 选择你的仓库，构建设置：
-   - **构建命令**：`npm install`
-   - **输出目录**：留空
-3. 点击保存，首次部署会失败（缺少 R2 / D1 绑定）—— 这是正常的
+#### 2. 安装并构建
 
-#### 3. 绑定资源
+```bash
+npm install
+npm run build:pages
+```
 
-部署后进入项目 **Settings** → **Bindings**：
+构建产物：
 
-**R2 存储桶绑定：**
-| Binding | 说明 |
-|---------|------|
-| `FILE_STORE` | 新建一个 R2 存储桶，命名为 `filecodebox` |
+```
+dist-pages/
+├── _worker.js     # 服务端代码（TypeScript 已打包）
+└── _routes.json   # 路由清单
+```
 
-**D1 数据库绑定：**
-| Binding | 数据库 |
-|---------|--------|
-| `DB` | 新建一个 D1 数据库（命名为 `filecodebox-db`）|
+#### 3. 创建 Pages 项目
 
-**Secret（管理员密码）：**
-| Secret | 说明 |
-|--------|------|
-| `ADMIN_PASSWORD` | 你的管理员密码 |
+命令行：
 
-#### 4. 重新部署
+```bash
+npx wrangler pages project create filecodebox --production-branch main
+```
 
-绑定资源后，在 Pages 项目页面点击 **重新部署**（或推送新 commit 自动触发）。
+或控制台：**Workers & Pages → 创建 → Pages → 连接到 Git**，填：
 
-#### 5. 确认状态
+| 构建设置 | 值 |
+|---|---|
+| 构建命令 | `npm run build:pages` |
+| 构建输出目录 | `dist-pages` |
 
-部署完成后访问 `https://你的域名/api/status`：`ok: true` 且 `adminPasswordConfigured: true` 即就绪（表结构由 Cron 幂等创建，无需手动初始化）。
+#### 4. 绑定资源
+
+Pages 项目 → **Settings → Bindings**，添加：
+
+| Binding | 类型 | 值 |
+|---|---|---|
+| `DB` | D1 | `filecodebox-db` |
+| `FILE_STORE` | R2 | `filecodebox` |
+| `ADMIN_PASSWORD` | Secret | 你的管理员密码 |
+
+> 绑定名必须是 `DB`、`FILE_STORE`、`ADMIN_PASSWORD`，不能改名。
+
+#### 5. 部署
+
+```bash
+npm run deploy:pages
+```
+
+#### 6. 验证
+
+```bash
+curl https://<你的项目>.pages.dev/api/status
+```
+
+返回 `{"ok":true,"adminPasswordConfigured":true,...}` 即部署成功。
+
+首次访问会自动建表，无需手动初始化。
+定时清理（过期文件、孤儿对象、限流键、超时分片）已内置在 Pages 入口中，不需要额外部署定时任务。
+
+#### 7. 自定义域名
+
+Pages 项目 → **Custom domains** → 添加域名（DNS 需托管在 Cloudflare）。
 
 ---
 
@@ -275,11 +307,11 @@ curl -X PATCH "https://你的域名/admin/config/update" \
 ### 配置优先级（重要）
 
 ```
-D1 fc_settings（管理端可改，部署不丢）  >  env / wrangler.jsonc（缺值兜底）  >  内置默认
+D1 fc_settings（后台可改，部署不丢）  >  代码内置默认
 ```
 
 - `wrangler deploy` **会以 `wrangler.jsonc` 为唯一来源覆盖普通变量**，控制台手动添加的明文变量会被清除；只有 `wrangler secret put` 的 Secret 不受影响。
-- 因此：`ADMIN_PASSWORD` 用 Secret；最大文件大小 / 默认过期天数 / 游客开关用管理端 API（存 D1），部署不会回退。
+- 因此：`ADMIN_PASSWORD` 用 Secret；单文件上限 / 默认有效期 / 全站配额 / 游客开关 / Turnstile 全部在 **后台 → 系统设置** 修改（存 D1），部署不会回退。
 - 密码兜底：Secret 缺失时使用 D1 中 `admin_password_hash`（`POST /api/admin/password` 写入），避免部署后无法登录。
 - 部署后访问 `GET /api/status` 可立即确认 `adminPasswordConfigured` 与生效配置。
 
@@ -311,12 +343,15 @@ FileCodeBox-worker/
 │   │   └── compat.ts          # FileCodeBox v2.1.0 兼容 API（挂载 /api）
 │   └── templates/
 │       ├── layout.ts          # HTML 布局
-│       ├── style.ts           # 暖纸墨色设计系统 CSS
+│       ├── style.ts           # zinc 设计系统 CSS（随机图背景）
 │       └── pages.ts           # 页面模板
+├── entries/
+│   └── pages.ts               # Pages 入口
 ├── scripts/
 │   ├── preflight.mjs          # 部署前检查（Secret 是否仍在）
 │   ├── smoke.mjs              # 部署后冒烟（打真实域名，7 项）
-│   └── browser-test.mjs       # 无头浏览器端到端测试
+│   ├── browser-test.mjs       # 无头浏览器端到端测试
+│   └── build-pages.mjs        # Pages 构建脚本
 ├── wrangler.jsonc
 ├── tsconfig.json
 └── package.json
@@ -339,7 +374,7 @@ FileCodeBox-worker/
 - **框架**: [Hono](https://hono.dev/)
 - **数据库**: Cloudflare D1 (SQLite)
 - **存储**: Cloudflare R2
-- **运行时**: Cloudflare Workers
+- **运行时**: Cloudflare Workers / Cloudflare Pages
 - **语言**: TypeScript（严格模式）
 
 ## 📄 许可
