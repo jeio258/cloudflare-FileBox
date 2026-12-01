@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-pages/
 .dev.vars
 .DS_Store
 *.log
