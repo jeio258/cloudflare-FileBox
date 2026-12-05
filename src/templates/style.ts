@@ -227,11 +227,13 @@ body.bg-ready {
   color: var(--color-danger);
   font-size: 13px;
   text-decoration: none;
-  padding: 4px 8px;
+  padding: 6px 10px;
   border: none;
   background: none;
   cursor: pointer;
   border-radius: var(--radius);
+  white-space: nowrap;
+  line-height: 1.2;
   transition: background var(--dur-short) var(--ease-out);
 }
 .btn-danger:hover { background: var(--color-accent-soft); }
@@ -352,12 +354,11 @@ select.input { appearance: none; padding-right: 32px; cursor: pointer; }
 .file-list-item {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 10px;
   padding: 10px 12px;
   background: var(--color-paper-2);
   border-radius: var(--radius-control);
   margin-bottom: 6px;
-  gap: 8px;
   border: 1px solid var(--color-rule);
   transition: background var(--dur-short) var(--ease-out), border-color var(--dur-short) var(--ease-out);
 }
@@ -368,13 +369,21 @@ select.input { appearance: none; padding-right: 32px; cursor: pointer; }
 .file-list-item .fname {
   font-size: 13px;
   font-weight: 500;
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 a.fname { color: inherit; text-decoration: none; }
 a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
+.fmetas {
+  display: grid;
+  grid-template-columns: 52px 78px 44px 86px;
+  gap: 0 10px;
+  flex: 0 0 auto;
+  align-items: center;
+}
 .file-list-item .fmeta {
   font-size: 12px;
   font-family: var(--font-mono);
@@ -382,6 +391,7 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.row-del { margin: 0; flex: 0 0 auto; }
 .expired { opacity: 0.4; }
 .tag {
   font-size: 11px; padding: 2px 8px; border-radius: 999px;
@@ -391,17 +401,26 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 .empty-hint { text-align: center; color: var(--color-ink-2); padding: 20px; font-size: 13px; }
 
 /* ---- 后台筛选 / 分页 ---- */
+.admin-filters { margin-bottom: 16px; }
+.filter-panel { margin-bottom: 10px; }
+.filter-panel .extra-body { padding: 12px 14px 14px; }
+.filter-panel .filter-bar { margin-bottom: 12px; }
 .filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: flex-end;
-  margin-bottom: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 0.9fr);
+  gap: 10px 8px;
+  align-items: end;
+  margin-bottom: 16px;
 }
-.filter-bar .input-group { margin: 0; }
-.filter-bar .grow { flex: 1; min-width: 140px; }
-.filter-bar .btn { width: auto; padding: 9px 16px; margin-bottom: 1px; }
-.cleanup-btn { margin-left: auto; }
+.filter-bar .input-group { margin: 0; min-width: 0; }
+.filter-bar .input { height: 42px; padding: 0 12px; }
+.filter-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.filter-actions .btn { width: auto; height: 42px; padding: 0 18px; margin: 0; }
+.filter-actions .cleanup-btn { margin-left: auto; }
 .pagination { text-align: center; margin-top: 14px; font-size: 13px; color: var(--color-ink-2); }
 .pagination a { color: var(--color-ink); text-decoration: none; margin: 0 6px; }
 .pagination a:hover { text-decoration: underline; }
@@ -785,6 +804,34 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 /* ---- responsive ---- */
 @media (min-width: 640px) {
   :root { --radius-card: 2.5rem; }
+}
+
+@media (max-width: 560px) {
+  /* 头部：标题与导航同一行，副标题独占下一行，避免挤压换行错位 */
+  .header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 10px;
+    align-items: start;
+    margin-bottom: 20px;
+  }
+  .header > div:first-child { display: contents; }
+  .header h1 { grid-column: 1; grid-row: 1; font-size: 20px; }
+  .header-actions { grid-column: 2; grid-row: 1; }
+  .header p { grid-column: 1 / -1; grid-row: 2; font-size: 12px; margin-top: 0; }
+  .header-actions a { font-size: 12.5px; padding: 6px 8px; }
+
+  /* 筛选：单列等宽，按钮整行堆叠 */
+  .filter-bar { grid-template-columns: minmax(0, 1fr); }
+  .filter-actions { flex-direction: column; align-items: stretch; }
+  .filter-actions .btn { width: 100%; }
+  .filter-actions .cleanup-btn { margin-left: 0; }
+
+  /* 文件行：首行「标签 + 名称 + 删除」，次行元信息固定列宽对齐 */
+  .file-list-item { flex-wrap: wrap; row-gap: 8px; }
+  .file-list-item .fname { flex: 1 1 100px; }
+  .row-del { order: 3; margin-left: auto; }
+  .fmetas { order: 4; flex: 1 1 100%; grid-template-columns: 52px 78px 44px 1fr; gap: 0 6px; }
 }
 
 @media (max-width: 420px) {

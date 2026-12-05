@@ -410,11 +410,13 @@ export function adminPanel(
       return `<div class="file-list-item ${expired ? 'expired' : ''}">
         <span class="tag">${f.isText ? '文本' : '文件'}</span>
         <a class="fname" href="/r/${escapeHtml(f.code)}" title="打开取件页">${escapeHtml(f.filename)}</a>
-        <span class="fmeta">${escapeHtml(f.code)}</span>
-        <span class="fmeta">${formatFileSize(f.size)}</span>
-        <span class="fmeta">${f.downloadCount}次</span>
-        <span class="fmeta">${f.expireAt.slice(0, 10)}</span>
-        <form method="post" action="/admin/delete/${f.id}" style="display:inline;margin-left:6px" onsubmit="return confirm('确认删除？')">
+        <span class="fmetas">
+          <span class="fmeta">${escapeHtml(f.code)}</span>
+          <span class="fmeta">${formatFileSize(f.size)}</span>
+          <span class="fmeta">${f.downloadCount}次</span>
+          <span class="fmeta">${f.expireAt.slice(0, 10)}</span>
+        </span>
+        <form method="post" action="/admin/delete/${f.id}" class="row-del" onsubmit="return confirm('确认删除？')">
           <button type="submit" class="btn-danger">删除</button>
         </form>
       </div>`;
@@ -450,27 +452,36 @@ export function adminPanel(
       '<a href="/">首页</a><a href="/admin/settings">设置</a><a href="/admin/logout">退出</a>',
     )}
 
-    <form method="get" action="/admin" class="filter-bar">
-      <div class="input-group grow">
-        <label>关键词</label>
-        <input type="text" name="keyword" class="input" value="${escapeHtml(filters.keyword)}" placeholder="文件名搜索">
-      </div>
-      <div class="input-group">
-        <label>起始日期</label>
-        <input type="date" name="date_from" class="input" value="${escapeHtml(filters.dateFrom)}" min="2020-01-01">
-      </div>
-      <div class="input-group">
-        <label>截止日期</label>
-        <input type="date" name="date_to" class="input" value="${escapeHtml(filters.dateTo)}" min="2020-01-01">
-      </div>
-      <div class="input-group">
-        <label>排序</label>
-        <select name="sort" class="input">${sortOptions}</select>
-      </div>
-      <button type="submit" class="btn btn-primary">筛选</button>
-      ${filtered ? '<a href="/admin" class="btn btn-secondary">重置</a>' : ''}
-      <button type="submit" class="btn btn-secondary cleanup-btn" formaction="/admin/cleanup" formmethod="post"
-        onclick="return confirm('确认清理所有过期文件？')">清理过期文件</button>
+    <form method="get" action="/admin" class="admin-filters">
+      <details class="extra filter-panel"${filtered ? ' open' : ''}>
+        <summary>筛选与排序${filtered ? '（已启用）' : ''}</summary>
+        <div class="extra-body">
+          <div class="filter-bar">
+            <div class="input-group">
+              <label>关键词</label>
+              <input type="text" name="keyword" class="input" value="${escapeHtml(filters.keyword)}" placeholder="文件名搜索">
+            </div>
+            <div class="input-group">
+              <label>起始日期</label>
+              <input type="date" name="date_from" class="input" value="${escapeHtml(filters.dateFrom)}" min="2020-01-01">
+            </div>
+            <div class="input-group">
+              <label>截止日期</label>
+              <input type="date" name="date_to" class="input" value="${escapeHtml(filters.dateTo)}" min="2020-01-01">
+            </div>
+            <div class="input-group">
+              <label>排序</label>
+              <select name="sort" class="input">${sortOptions}</select>
+            </div>
+          </div>
+          <div class="filter-actions">
+            <button type="submit" class="btn btn-primary">筛选</button>
+            ${filtered ? '<a href="/admin" class="btn btn-secondary">重置</a>' : ''}
+            <button type="submit" class="btn btn-secondary cleanup-btn" formaction="/admin/cleanup" formmethod="post"
+              onclick="return confirm('确认清理所有过期文件？')">清理过期文件</button>
+          </div>
+        </div>
+      </details>
     </form>
 
     <div>${rows || '<div class="empty-hint">暂无文件</div>'}</div>
