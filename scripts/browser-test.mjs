@@ -7,7 +7,14 @@ import { chromium } from 'playwright';
 const BASE_URL = process.env.BASE_URL || 'https://filebox.994613.xyz';
 
 async function test() {
-  const browser = await chromium.launch({ headless: true });
+  // 统一走系统 Chrome：CHROME_PATH 优先，否则用 Playwright 的 chrome 通道
+  const browser = await chromium.launch({
+    headless: true,
+    ...(process.env.CHROME_PATH
+      ? { executablePath: process.env.CHROME_PATH }
+      : { channel: 'chrome' }),
+    args: ['--no-sandbox'],
+  });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
   const consoleErrors = [];

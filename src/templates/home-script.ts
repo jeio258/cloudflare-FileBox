@@ -2,8 +2,10 @@
  * 首页内联脚本（独立成文件后由 /static/home.js 提供，可被浏览器与 CDN 长缓存）。
  * 运行期配置从 window.__fcb 读取，避免把阈值写死进可缓存的静态资源。
  */
+import { TRANSFER_JS } from './transfer';
 
 export const HOME_SCRIPT = `
+    ${TRANSFER_JS}
     var CFG = window.__fcb || {};
     var CHUNK_THRESHOLD = CFG.chunkThreshold || 104857600;
     var CHUNK_SIZE = CFG.chunkSize || 31457280;
@@ -21,13 +23,6 @@ export const HOME_SCRIPT = `
     }
 
     // 与后端 utils.formatFileSize 完全一致（GB/MB/KB/B，>= 边界，一位小数）
-    function fmtBytes(n) {
-      if (n >= 1073741824) return (n / 1073741824).toFixed(1) + ' GB';
-      if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
-      if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
-      return n + ' B';
-    }
-
     // ---- 文件选择：点击 / 拖拽 / 粘贴 ----
     // 上限由服务端写进 dropzone 的 data-max-bytes，前端写死数字会在后台改设置后失真
     function maxBytes() {
@@ -405,11 +400,13 @@ export const HOME_SCRIPT = `
           files.forEach(function (file, idx) {
             chain = chain.then(function () {
               btn.textContent = '上传中 ' + (idx + 1) + '/' + files.length + '…';
+              var meter = speedMeter();
               return sendOne(file, params, codes[idx] || '', function (loaded, total, extra) {
                 var pct = total ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+                var sp = meter(loaded);
                 bar.style.width = pct + '%';
                 status.style.display = 'block';
-                status.textContent = '第 ' + (idx + 1) + '/' + files.length + ' 个：' + pct + '%' + (extra ? ' · ' + extra : '');
+                status.textContent = '第 ' + (idx + 1) + '/' + files.length + ' 个：' + pct + '%' + (sp ? ' · ' + sp : '') + (extra ? ' · ' + extra : '');
                 meta.textContent = fmtBytes(loaded) + ' / ' + fmtBytes(total);
               }, files.length > 1).then(function (data) {
                 results.push(data);
