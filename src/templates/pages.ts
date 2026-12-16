@@ -1,7 +1,6 @@
 import type { FileRecord } from '../types';
 import { CHUNK_SIZE, MAX_TEXT_BYTES, escapeHtml, formatFileSize } from '../utils';
 import { layout } from './layout';
-import { TRANSFER_JS } from './transfer';
 import { CODE_GROUPS_SCRIPT, HOME_JS } from './home-script';
 
 /** layout 不再包卡片，页面自行决定卡片数量（首页两张，其余一张） */
@@ -348,93 +347,9 @@ export function filePage(file: FileRecord, baseUrl: string): string {
         <div class="share-title">${escapeHtml(file.filename)}</div>
         <div class="command-box" style="align-items:center;justify-content:center">
           ${file.hasThumb ? `<img class="thumb" src="/api/thumb/${file.code}" alt="预览" loading="lazy">` : fileIconSvg()}
-          <a id="dlBtn" href="/api/download/${file.code}" class="btn btn-primary btn-auto">下载文件</a>
+          <a href="/api/download/${file.code}" class="btn btn-primary btn-auto">下载文件</a>
         </div>
-        <div class="upload-progress" id="dlProgress"><div class="upload-progress-bar" id="dlBar"></div></div>
-        <div class="upload-status" id="dlStatus"></div>
-        ${fileMeta(file)}
-        <script>
-        ${TRANSFER_JS}
-        (function () {
-          var btn = document.getElementById('dlBtn');
-          if (!btn || !window.fetch || !window.ReadableStream) return;
-          var SIZE = ${JSON.stringify(file.size)};
-          var NAME = ${JSON.stringify(file.filename)};
-          var TYPE = ${JSON.stringify(file.mimeType || '')};
-          // 超过 100MB 走浏览器原生下载：避免整文件驻留内存
-          var MAX_INLINE = 104857600;
-          if (SIZE > MAX_INLINE) return;
-
-          var wrap = document.getElementById('dlProgress');
-          var bar = document.getElementById('dlBar');
-          var status = document.getElementById('dlStatus');
-
-          function reset() {
-            btn.removeAttribute('aria-busy');
-            btn.style.pointerEvents = '';
-          }
-
-          btn.addEventListener('click', function (e) {
-            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-            e.preventDefault();
-            btn.setAttribute('aria-busy', 'true');
-            btn.style.pointerEvents = 'none';
-            wrap.style.display = 'block';
-            status.style.display = 'block';
-            status.textContent = '准备中…';
-            bar.style.width = '0';
-
-            var meter = speedMeter();
-            var received = 0, total = SIZE, chunks = [], started = false;
-
-            fetch(btn.getAttribute('href'), { credentials: 'same-origin' })
-              .then(function (r) {
-                if (!r.ok) throw new Error('HTTP ' + r.status);
-                var len = Number(r.headers.get('Content-Length') || 0);
-                if (len > 0) total = len;
-                var reader = r.body.getReader();
-                function pump() {
-                  return reader.read().then(function (res) {
-                    if (res.done) return chunks;
-                    started = true;
-                    chunks.push(res.value);
-                    received += res.value.length;
-                    var pct = total ? Math.min(100, Math.round((received / total) * 100)) : 0;
-                    var sp = meter(received);
-                    bar.style.width = pct + '%';
-                    status.textContent = pct + '% · ' + fmtBytes(received) + (total ? ' / ' + fmtBytes(total) : '') + (sp ? ' · ' + sp : '');
-                    return pump();
-                  });
-                }
-                return pump();
-              })
-              .then(function (parts) {
-                var blob = new Blob(parts, TYPE ? { type: TYPE } : undefined);
-                var url = URL.createObjectURL(blob);
-                var a = document.createElement('a');
-                a.href = url;
-                a.download = NAME;
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-                setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
-                bar.style.width = '100%';
-                status.textContent = '下载完成 · ' + fmtBytes(received);
-                reset();
-              })
-              .catch(function () {
-                reset();
-                // 一字节未收到 → 回退浏览器原生下载；已收部分数据 → 提示重试，避免二次计数
-                if (!started) {
-                  window.location.href = btn.getAttribute('href');
-                } else {
-                  bar.style.width = '0';
-                  status.textContent = '下载中断，请重试';
-                }
-              });
-          });
-        })();
-        </script>`;
+        ${fileMeta(file)}`;
   return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, true);
 }
 
