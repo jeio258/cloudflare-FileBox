@@ -87,10 +87,10 @@ register(
   '/share/download',
   compat(async (c) => {
     const isHead = c.req.method === 'HEAD';
-    const lookup = await resolveShare(c.env, codeOf(c), { count: true, isHead });
+    const lookup = await resolveShare(c.env, codeOf(c), { count: true, isHead, range: c.req.raw.headers });
     if (lookup.status === 'notFound') return compatFail(c, 404, MESSAGES.notFound);
     if (lookup.status === 'maxExceeded') return compatFail(c, 403, MESSAGES.maxExceeded);
-    return buildDownloadResponse(lookup.file, lookup.obj, isHead);
+    return buildDownloadResponse(lookup.file, lookup.obj, isHead, c.req.raw.headers.has('range'));
   }),
 );
 

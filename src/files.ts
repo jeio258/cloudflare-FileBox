@@ -30,7 +30,7 @@ export type ShareLookup =
 export async function resolveShare(
   env: Env,
   code: string,
-  opts: { count: boolean; isHead: boolean; textOnly?: boolean; clientIp?: string },
+  opts: { count: boolean; isHead: boolean; textOnly?: boolean; clientIp?: string; range?: Headers },
 ): Promise<ShareLookup> {
   if (!code) throw new HttpError(422, MESSAGES.missingCode);
 
@@ -44,25 +44,46 @@ export async function resolveShare(
   }
   if (opts.textOnly && !file.isText) return { status: 'notFound' };
 
-  const obj = await env.FILE_STORE.get(fileKey(code));
+  // 带 Range 的请求是断点续传：不重复计数，避免一次下载被记多次
+  const ranged = !!opts.range?.has('range');
+  const obj = await env.FILE_STORE.get(fileKey(code), ranged ? { range: opts.range } : undefined);
   if (!obj) return { status: 'notFound' };
 
-  if (opts.count && !opts.isHead && !(await incrementDownload(env.DB, code))) {
+  if (opts.count && !opts.isHead && !ranged && !(await incrementDownload(env.DB, code))) {
     return { status: 'maxExceeded', file, obj };
   }
   return { status: 'ok', file, obj };
 }
 
-/** 下载响应：RFC 5987 文件名 + 实际长度；HEAD 不带 body */
-export function buildDownloadResponse(file: FileRecord, obj: R2ObjectBody, isHead: boolean): Response {
-  return new Response(isHead ? null : obj.body, {
-    headers: {
-      'Content-Type': file.mimeType || 'application/octet-stream',
-      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
-      'Content-Length': String(obj.size),
-      'X-Content-Type-Options': 'nosniff',
-    },
+/**
+ * 下载响应：RFC 5987 文件名 + 实际长度；HEAD 不带 body。
+ * 支持 Range：R2 直接返回分段，状态 206，浏览器断点续传不再重拉整个文件。
+ */
+export function buildDownloadResponse(
+  file: FileRecord,
+  obj: R2ObjectBody,
+  isHead: boolean,
+  ranged = false,
+): Response {
+  const headers = new Headers({
+    'Content-Type': file.mimeType || 'application/octet-stream',
+    'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+    'X-Content-Type-Options': 'nosniff',
+    'Accept-Ranges': 'bytes',
   });
+
+  // 只有客户端真的发了 Range 才回 206；否则一律完整 200（本地 R2 无 Range 也会带 range 字段）
+  const range = ranged ? obj.range : undefined;
+  if (range) {
+    const start = 'offset' in range ? (range.offset ?? 0) : 0;
+    const length = 'length' in range && range.length !== undefined ? range.length : obj.size;
+    headers.set('Content-Length', String(length));
+    headers.set('Content-Range', `bytes ${start}-${start + length - 1}/${file.size}`);
+    return new Response(isHead ? null : obj.body, { status: 206, headers });
+  }
+
+  headers.set('Content-Length', String(obj.size));
+  return new Response(isHead ? null : obj.body, { status: 200, headers });
 }
 
 /** 删除文件：先删 R2（主对象 + 缩略图）再删 D1，避免孤儿 */
