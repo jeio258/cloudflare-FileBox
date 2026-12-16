@@ -14,6 +14,7 @@ import { CHUNK_SIZE, fileKey, toInt } from '../utils';
 import { turnstileConfigured } from '../turnstile';
 import { adminLoginPage, adminPanel, adminSettingsPage } from '../templates/pages';
 import { json, noStore, type Ctx } from '../respond';
+import { purgeEdge } from '../cache';
 
 const FILTER_DEFAULTS: FileFilters = { keyword: '', dateFrom: '', dateTo: '', sort: 'newest' };
 const PAGE_SIZE = 50;
@@ -30,20 +31,23 @@ function readFilters(c: Ctx): FileFilters {
 export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get('/admin', async (c) => {
     noStore(c);
-    if (!(await isAdminAuthed(c, c.env))) return c.html(adminLoginPage());
+    const config = await getConfig(c.env);
+    if (!(await isAdminAuthed(c, c.env))) return c.html(adminLoginPage(undefined, config.wallpaperUrl));
 
     const page = Math.max(1, Number(c.req.query('page')) || 1);
     const filters = readFilters(c);
     const { files, total } = await listFiles(c.env.DB, page, PAGE_SIZE, filters);
-    const config = await getConfig(c.env);
     const used = await getStorageUsed(c.env.DB).catch(() => 0);
-    return c.html(adminPanel(files, total, page, filters, { used, limit: config.maxTotalStorage }));
+    return c.html(
+      adminPanel(files, total, page, filters, { used, limit: config.maxTotalStorage }, config.wallpaperUrl),
+    );
   });
 
   app.get('/admin/settings', async (c) => {
     noStore(c);
-    if (!(await isAdminAuthed(c, c.env))) return c.html(adminLoginPage());
+    const authed = await isAdminAuthed(c, c.env);
     const config = await getConfig(c.env);
+    if (!authed) return c.html(adminLoginPage(undefined, config.wallpaperUrl));
     const used = await getStorageUsed(c.env.DB).catch(() => 0);
     const saved = c.req.query('saved') === '1';
     return c.html(
@@ -68,7 +72,11 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
     if (maxSize !== undefined && Number.isFinite(maxSize)) patch.maxFileSize = maxSize;
     if (maxTotal !== undefined && Number.isFinite(maxTotal)) patch.maxTotalStorage = maxTotal;
     if (days > 0) patch.defaultExpireDays = days;
+    // 壁纸是可清空的字符串：始终提交，空串表示恢复默认随机图
+    patch.wallpaperUrl = typeof body['wallpaperUrl'] === 'string' ? body['wallpaperUrl'] : '';
     await updateConfig(c.env, patch);
+    // 首页被边缘缓存 30s，壁纸变动后立刻清掉，避免保存后仍看到旧背景
+    await purgeEdge(c, ['/', '/?send=1']).catch(() => {});
     return c.redirect('/admin/settings?saved=1');
   });
 

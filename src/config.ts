@@ -20,6 +20,7 @@ export const CONFIG_KEYS = {
   openUpload: 'open_upload',
   maxTotalStorage: 'max_total_storage',
   turnstileEnabled: 'turnstile_enabled',
+  wallpaperUrl: 'wallpaper_url',
   /** D1 侧密码哈希：Secret 缺失时兜底 */
   passwordHash: 'admin_password_hash',
 } as const;
@@ -30,6 +31,7 @@ const CONFIG_READ_KEYS = [
   CONFIG_KEYS.openUpload,
   CONFIG_KEYS.maxTotalStorage,
   CONFIG_KEYS.turnstileEnabled,
+  CONFIG_KEYS.wallpaperUrl,
 ];
 
 /** 总占用上限的硬上限（10TB），防误配成天文数字 */
@@ -48,7 +50,25 @@ export async function getConfig(env: Env): Promise<RuntimeConfig> {
     openUpload: (settings[CONFIG_KEYS.openUpload] ?? '1') !== '0',
     maxTotalStorage: Math.min(toBoundedInt(settings[CONFIG_KEYS.maxTotalStorage], 0, MAX_TOTAL_STORAGE), MAX_TOTAL_STORAGE),
     turnstileEnabled: (settings[CONFIG_KEYS.turnstileEnabled] ?? '0') === '1',
+    wallpaperUrl: normalizeWallpaperUrl(settings[CONFIG_KEYS.wallpaperUrl] ?? ''),
   };
+}
+
+/**
+ * 壁纸 URL 归一化：只接受 http/https，超长或非法返回空串（回退默认随机图）。
+ * 输出会直接嵌进 <style> 的 url("...") 里，故把引号、括号、反斜杠、尖括号等危险字符百分号编码。
+ */
+export function normalizeWallpaperUrl(raw: string): string {
+  const input = raw.trim();
+  if (!input || input.length > 500) return '';
+  let url: URL;
+  try {
+    url = new URL(input);
+  } catch {
+    return '';
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+  return url.href.replace(/["'()\\<>\s]/g, (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
 }
 
 /** 管理端更新：字段名 → 存储键的唯一换算处，含范围夹取 */
@@ -76,6 +96,15 @@ export async function updateConfig(env: Env, patch: Record<string, unknown>): Pr
   if (patch.turnstileEnabled !== undefined) {
     const on = patch.turnstileEnabled === true || patch.turnstileEnabled === '1' || patch.turnstileEnabled === 'true';
     writes.push(setSetting(env.DB, CONFIG_KEYS.turnstileEnabled, on ? '1' : '0'));
+  }
+  if (patch.wallpaperUrl !== undefined) {
+    const raw = String(patch.wallpaperUrl ?? '').trim();
+    // 清空 = 恢复默认随机图；非法值忽略，保持当前值（与其它数值项一致）
+    if (raw === '') writes.push(setSetting(env.DB, CONFIG_KEYS.wallpaperUrl, ''));
+    else {
+      const url = normalizeWallpaperUrl(raw);
+      if (url) writes.push(setSetting(env.DB, CONFIG_KEYS.wallpaperUrl, url));
+    }
   }
   await Promise.all(writes);
   return getConfig(env);

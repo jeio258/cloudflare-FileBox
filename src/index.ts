@@ -8,6 +8,7 @@ import { cors } from 'hono/cors';
 
 import type { Env } from './types';
 import { SCHEMA_VERSION, getSchemaVersion, initDB } from './db';
+import { getConfig } from './config';
 import { runMaintenance } from './maintenance';
 import { errorPage } from './templates/pages';
 import { registerStaticRoutes } from './routes/static';
@@ -80,7 +81,10 @@ app.all('/api/*', (c) => c.json({ code: 404, msg: 'Not Found' }, 404));
 
 // 全站兜底必须最后注册，否则会抢在兼容 API 之前吃掉 /api/* 请求
 // 未知路径返回真正的 404（不再回首页冒充正常页面）
-app.all('*', (c) => c.html(errorPage('页面不存在', '请检查地址是否正确'), 404));
+app.all('*', async (c) => {
+  const { wallpaperUrl } = await getConfig(c.env).catch(() => ({ wallpaperUrl: '' }));
+  return c.html(errorPage('页面不存在', '请检查地址是否正确', wallpaperUrl), 404);
+});
 
 // ===================== 入口 =====================
 

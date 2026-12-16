@@ -8,8 +8,9 @@ const STYLE_VERSION = contentHash(STYLE);
  * 通用 HTML 布局包装器：只负责容器宽度与页脚。
  * 卡片由页面自己包（首页是两张，其余页面一张），所以这里不再套 .card。
  * wide=true 时容器放宽到 720px（取件/分享/管理面板双栏布局用）。
+ * wallpaper 非空时以内联样式覆盖背景图（后台可配），空串走样式表默认随机图。
  */
-export function layout(title: string, content: string, wide = false): string {
+export function layout(title: string, content: string, wide = false, wallpaper = ''): string {
   const footer = `<div class="footer">
         <a href="/">FileCodeBox</a> · 安全临时文件分享
         <a href="https://github.com/jeio258/FileCodeBox-worker" target="_blank" rel="noopener" class="github-link">
@@ -27,6 +28,7 @@ export function layout(title: string, content: string, wide = false): string {
   <link rel="preconnect" href="https://t.alcy.cc">
   <link rel="dns-prefetch" href="https://t.alcy.cc">
   <link rel="stylesheet" href="/static/style.css?v=${STYLE_VERSION}">
+  ${wallpaper ? `<style>body.bg-ready{background-image:url("${wallpaper}")}</style>` : ''}
 </head>
 <body>
   <div class="container${wide ? ' container-wide' : ''}">

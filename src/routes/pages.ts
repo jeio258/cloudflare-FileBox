@@ -22,6 +22,7 @@ async function renderHome(c: Ctx): Promise<Response> {
       maxFileSize: config.maxSize,
       defaultExpireDays: config.defaultExpireDays,
       turnstileSiteKey: config.turnstileEnabled && turnstileConfigured(c.env) ? turnstileSiteKey(c.env) : '',
+      wallpaperUrl: config.wallpaperUrl,
     }),
   );
 }
@@ -37,18 +38,20 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     }),
   );
 
-  app.get('/r', (c) => {
+  app.get('/r', async (c) => {
     const code = (c.req.query('code') ?? '').trim();
     if (code) return c.redirect(`/r/${code}`);
     noStore(c);
-    return c.html(retrievePage());
+    return c.html(retrievePage(undefined, (await getConfig(c.env)).wallpaperUrl));
   });
 
   app.get('/r/:code', async (c) => {
     noStore(c);
     const code = pathParam(c, 'code');
-    const file = await getFileByCode(c.env.DB, code);
-    return c.html(file ? filePage(file, baseUrlOf(c)) : retrievePage(code));
+    const [file, config] = await Promise.all([getFileByCode(c.env.DB, code), getConfig(c.env)]);
+    return c.html(
+      file ? filePage(file, baseUrlOf(c), config.wallpaperUrl) : retrievePage(code, config.wallpaperUrl),
+    );
   });
 
 }

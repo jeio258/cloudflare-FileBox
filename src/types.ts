@@ -113,6 +113,8 @@ export interface RuntimeConfig {
   maxTotalStorage: number;
   /** 游客上传是否要求 Turnstile（需同时配置站点/密钥） */
   turnstileEnabled: boolean;
+  /** 自定义壁纸图片 URL；空串 = 默认随机图 */
+  wallpaperUrl: string;
 }
 
 /** 过期参数（query / form / JSON 统一形状） */

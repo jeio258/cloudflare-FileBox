@@ -67,3 +67,10 @@ export function cached(c: Ctx, ttl: number, render: () => Promise<Response>): Pr
 export function cachedAsset(c: Ctx, render: () => Promise<Response>): Promise<Response> {
   return serveCache(c, render, (res) => new Headers(res.headers));
 }
+
+/** 配置变更后清掉受影响的边缘缓存页（如首页），避免最长 ttl 内继续看到旧内容 */
+export async function purgeEdge(c: Ctx, paths: string[]): Promise<void> {
+  const origin = new URL(c.req.url).origin;
+  const cache = await caches.open('fcb-edge');
+  await Promise.all(paths.map((p) => cache.delete(new Request(origin + p)).catch(() => false)));
+}

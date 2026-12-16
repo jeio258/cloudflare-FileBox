@@ -77,9 +77,10 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
         clientIp: getClientIp(c.req.raw.headers),
         range: c.req.raw.headers,
       });
-      if (lookup.status === 'notFound') return c.html(errorPage(MESSAGES.notFound, '该文件可能已被清理'), 404);
-      if (lookup.status === 'maxExceeded') {
-        return c.html(errorPage(MESSAGES.maxExceeded, '该文件的下载次数已用完'), 403);
+      if (lookup.status === 'notFound' || lookup.status === 'maxExceeded') {
+        const { wallpaperUrl } = await getConfig(c.env);
+        if (lookup.status === 'notFound') return c.html(errorPage(MESSAGES.notFound, '该文件可能已被清理', wallpaperUrl), 404);
+        return c.html(errorPage(MESSAGES.maxExceeded, '该文件的下载次数已用完', wallpaperUrl), 403);
       }
       return buildDownloadResponse(lookup.file, lookup.obj, isHead(c), c.req.raw.headers.has('range'));
     }),

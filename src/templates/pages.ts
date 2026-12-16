@@ -110,6 +110,8 @@ interface HomeOptions {
   defaultExpireDays: number;
   /** 开启人机校验时渲染 widget 的站点键；空串表示关闭 */
   turnstileSiteKey?: string;
+  /** 后台配置的自定义壁纸；空串走默认随机图 */
+  wallpaperUrl?: string;
 }
 
 export function homePage(opts: HomeOptions): string {
@@ -210,7 +212,7 @@ ${codeBoxes({ groupId: 'textCodeBoxes', hiddenId: 'textCode', name: 'code' })}
     <script src="/static/home.js?v=${HOME_JS_HASH}" defer></script>
 `;
 
-  return layout('FileCodeBox', card(pickupCard) + card(sendCard));
+  return layout('FileCodeBox', card(pickupCard) + card(sendCard), false, opts.wallpaperUrl ?? '');
 }
 
 // ===================== 取件页 =====================
@@ -219,7 +221,7 @@ ${codeBoxes({ groupId: 'textCodeBoxes', hiddenId: 'textCode', name: 'code' })}
  * 取件页：查无此码 / 码为空时的落地页。
  * 不回填失败的码 —— 四格留空并提示重新输入，语义与提示文案一致。
  */
-export function retrievePage(code?: string): string {
+export function retrievePage(code?: string, wallpaperUrl = ''): string {
   const content = `
     ${pageHeader('取件', '输入取件码下载文件')}
     ${code ? `<div class="code-empty-tip">取件码 ${escapeHtml(code)} 不存在或已过期，请重新输入</div>` : ''}
@@ -228,7 +230,7 @@ ${codeBoxes({ groupId: 'pickupBoxes', hiddenId: 'pickupCode', name: 'code', auto
       <button type="submit" class="btn btn-primary btn-auto">取件</button>
     </form>
     ${codeGroupsScript()}`;
-  return layout('取件', card(content));
+  return layout('取件', card(content), false, wallpaperUrl);
 }
 
 // ===================== 文件 / 文本取件页 =====================
@@ -279,7 +281,7 @@ function shareGrid(left: string, code: string, shareUrl: string): string {
   return `<div class="share-grid"><div class="share-left">${left}</div>${shareRightPanel(code, shareUrl)}</div>`;
 }
 
-export function filePage(file: FileRecord, baseUrl: string): string {
+export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): string {
   const shareUrl = `${baseUrl}/r/${file.code}`;
 
   // 文本分享：内容由客户端拉取（含查看计数与超时处理）
@@ -333,7 +335,7 @@ export function filePage(file: FileRecord, baseUrl: string): string {
             });
         })();
         </script>`;
-    return layout('取件', card(shareGrid(left, file.code, shareUrl)), true);
+    return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl);
   }
 
   const left = `
@@ -344,21 +346,21 @@ export function filePage(file: FileRecord, baseUrl: string): string {
           <a href="/api/download/${file.code}" class="btn btn-primary btn-auto">下载文件</a>
         </div>
         ${fileMeta(file)}`;
-  return layout('取件', card(shareGrid(left, file.code, shareUrl)), true);
+  return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl);
 }
 
 // ===================== 错误页 / 登录页 =====================
 
-export function errorPage(title: string, message: string): string {
+export function errorPage(title: string, message: string, wallpaperUrl = ''): string {
   // 两处都会回显到 HTML：message 可能来自后端异常文本，必须转义
   const content = `
     <div class="header"><h1>${escapeHtml(title)}</h1></div>
     <p style="text-align:center">${escapeHtml(message)}</p>
     <a href="/" class="btn btn-secondary" style="margin-top:16px">返回</a>`;
-  return layout(escapeHtml(title), card(content));
+  return layout(escapeHtml(title), card(content), false, wallpaperUrl);
 }
 
-export function adminLoginPage(error?: string): string {
+export function adminLoginPage(error?: string, wallpaperUrl = ''): string {
   const content = `
     ${pageHeader('管理员登录', 'FileCodeBox 后台管理', '<a href="/">首页</a>')}
     ${error ? `<div style="color:var(--color-danger);text-align:center;margin-bottom:16px;font-size:14px">${escapeHtml(error)}</div>` : ''}
@@ -366,7 +368,7 @@ export function adminLoginPage(error?: string): string {
       <div class="input-group"><label>密码</label><input type="password" name="password" class="input" placeholder="输入管理员密码" required autofocus></div>
       <button type="submit" class="btn btn-primary">登录</button>
     </form>`;
-  return layout('管理员登录', card(content));
+  return layout('管理员登录', card(content), false, wallpaperUrl);
 }
 
 // ===================== 管理面板 =====================
@@ -395,6 +397,7 @@ export function adminPanel(
   page: number,
   filters: Filters,
   storage?: { used: number; limit: number },
+  wallpaperUrl = '',
 ): string {
   const totalPages = Math.ceil(total / 50);
 
@@ -484,7 +487,7 @@ export function adminPanel(
       ${page > 1 ? `<a href="${pageUrl(page - 1)}">&larr; 上一页</a>` : ''}
       ${page < totalPages ? `<a href="${pageUrl(page + 1)}">下一页 &rarr;</a>` : ''}
     </div>`;
-  return layout(ADMIN_TITLE, card(content), true);
+  return layout(ADMIN_TITLE, card(content), true, wallpaperUrl);
 }
 
 
@@ -497,6 +500,7 @@ export interface SettingsInput {
     openUpload: boolean;
     maxTotalStorage: number;
     turnstileEnabled: boolean;
+    wallpaperUrl: string;
   };
   used: number;
   turnstileReady: boolean;
@@ -534,6 +538,11 @@ export function adminSettingsPage(o: SettingsInput, saved = false): string {
         <div class="hint">当前已用 ${formatFileSize(o.used)}；超限时新上传返回 507</div>
       </div>
       <div class="input-group">
+        <label>自定义壁纸</label>
+        <input type="url" name="wallpaperUrl" class="input" maxlength="500" value="${escapeHtml(o.config.wallpaperUrl)}" placeholder="https://example.com/bg.jpg">
+        <div class="hint">填写图片 URL；留空使用默认随机图</div>
+      </div>
+      <div class="input-group">
         <label class="check-line"><input type="checkbox" name="openUpload" value="1"${o.config.openUpload ? ' checked' : ''}> 允许游客上传</label>
       </div>
       <div class="input-group">
@@ -542,5 +551,5 @@ export function adminSettingsPage(o: SettingsInput, saved = false): string {
       </div>
       <button type="submit" class="btn btn-primary">保存设置</button>
     </form>`;
-  return layout('系统设置', card(content), true);
+  return layout('系统设置', card(content), true, o.config.wallpaperUrl);
 }
