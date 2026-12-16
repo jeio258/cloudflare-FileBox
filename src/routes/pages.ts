@@ -9,12 +9,9 @@ import { getConfig } from '../config';
 import { getFileByCode } from '../db';
 import { homePage, retrievePage, filePage } from '../templates/pages';
 import { turnstileConfigured, turnstileSiteKey } from '../turnstile';
-import { PLAIN_UPLOAD_LIMIT, getBaseUrl } from '../utils';
-import { pathParam, type Ctx } from '../respond';
+import { PLAIN_UPLOAD_LIMIT } from '../utils';
+import { baseUrlOf, noStore, pathParam, type Ctx } from '../respond';
 import { cached } from '../cache';
-
-const noStore = (c: Ctx) => c.header('Cache-Control', 'no-store');
-const baseUrl = (c: Ctx) => getBaseUrl(new URL(c.req.url).origin, c.req.header('host'));
 
 /** 首页渲染：分片阈值取 min(配置上限, 平台单请求上限) */
 async function renderHome(c: Ctx): Promise<Response> {
@@ -51,7 +48,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     noStore(c);
     const code = pathParam(c, 'code');
     const file = await getFileByCode(c.env.DB, code);
-    return c.html(file ? filePage(file, baseUrl(c)) : retrievePage(code));
+    return c.html(file ? filePage(file, baseUrlOf(c)) : retrievePage(code));
   });
 
 }

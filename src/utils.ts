@@ -90,7 +90,7 @@ export class HttpError extends Error {
   }
 }
 
-export const isHttpError = (e: unknown): e is HttpError => e instanceof HttpError;
+const isHttpError = (e: unknown): e is HttpError => e instanceof HttpError;
 
 export const statusOf = (e: unknown, fallback = 500): number => (isHttpError(e) ? e.status : fallback);
 

@@ -2,19 +2,13 @@ import type { FileRecord } from '../types';
 import { CHUNK_SIZE, MAX_TEXT_BYTES, escapeHtml, formatFileSize } from '../utils';
 import { layout } from './layout';
 import { CODE_GROUPS_SCRIPT, HOME_JS } from './home-script';
+import { contentHash } from './hash';
 
 /** layout 不再包卡片，页面自行决定卡片数量（首页两张，其余一张） */
 const card = (inner: string) => `<div class="card">${inner}</div>`;
 
-/** 内容哈希：静态脚本改内容自动换 URL，配合 immutable 缓存 */
-function hashOf(text: string): string {
-  let h = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(36);
-}
+/** 首页脚本内容哈希：模块加载时算一次，避免每次渲染重算大字符串 */
+const HOME_JS_HASH = contentHash(HOME_JS);
 
 // ===================== 片段 =====================
 
@@ -108,7 +102,7 @@ function codeGroupsScript(): string {
 
 // ===================== 首页 =====================
 
-export interface HomeOptions {
+interface HomeOptions {
   /** 超过它就转分片上传（min(配置上限, 平台单请求上限)） */
   chunkThreshold: number;
   /** 当前生效的单文件上限，前端据此拦截超限文件 */
@@ -213,7 +207,7 @@ ${codeBoxes({ groupId: 'textCodeBoxes', hiddenId: 'textCode', name: 'code' })}
       maxTextBytes: ${MAX_TEXT_BYTES}
     };
     </script>
-    <script src="/static/home.js?v=${hashOf(HOME_JS)}" defer></script>
+    <script src="/static/home.js?v=${HOME_JS_HASH}" defer></script>
 `;
 
   return layout('FileCodeBox', card(pickupCard) + card(sendCard));
@@ -339,7 +333,7 @@ export function filePage(file: FileRecord, baseUrl: string): string {
             });
         })();
         </script>`;
-    return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, true);
+    return layout('取件', card(shareGrid(left, file.code, shareUrl)), true);
   }
 
   const left = `
@@ -350,7 +344,7 @@ export function filePage(file: FileRecord, baseUrl: string): string {
           <a href="/api/download/${file.code}" class="btn btn-primary btn-auto">下载文件</a>
         </div>
         ${fileMeta(file)}`;
-  return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, true);
+  return layout('取件', card(shareGrid(left, file.code, shareUrl)), true);
 }
 
 // ===================== 错误页 / 登录页 =====================
@@ -490,7 +484,7 @@ export function adminPanel(
       ${page > 1 ? `<a href="${pageUrl(page - 1)}">&larr; 上一页</a>` : ''}
       ${page < totalPages ? `<a href="${pageUrl(page + 1)}">下一页 &rarr;</a>` : ''}
     </div>`;
-  return layout(ADMIN_TITLE, card(content), true, true);
+  return layout(ADMIN_TITLE, card(content), true);
 }
 
 
@@ -548,5 +542,5 @@ export function adminSettingsPage(o: SettingsInput, saved = false): string {
       </div>
       <button type="submit" class="btn btn-primary">保存设置</button>
     </form>`;
-  return layout('系统设置', card(content), true, true);
+  return layout('系统设置', card(content), true);
 }

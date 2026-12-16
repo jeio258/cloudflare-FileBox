@@ -1,6 +1,6 @@
 /**
  * FileCodeBox Worker 入口：中间件、惰性建表、路由装配与 Cron。
- * Web 路由见 routes/web.ts，兼容 API 见 routes/compat.ts。
+ * 页面/业务/管理路由见 routes/{pages,api,admin,static}.ts，兼容 API 见 routes/compat.ts。
  */
 
 import { Hono } from 'hono';

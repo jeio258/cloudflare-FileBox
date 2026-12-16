@@ -314,9 +314,28 @@ export async function chunkPut(c: Ctx, env: Env): Promise<{ ok: true; index: num
     throw new HttpError(422, MESSAGES.chunkIndexInvalid);
   }
 
-  const data = await c.req.arrayBuffer();
-  if (data.byteLength === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
-  if (data.byteLength > CHUNK_SIZE) throw new HttpError(413, MESSAGES.chunkTooLarge);
+  // 已知长度时直接流式交给 R2，避免把整片（最多 30MB）读进 isolate 内存
+  const rawLength = c.req.header('content-length');
+  const declared = rawLength !== undefined && /^\d+$/.test(rawLength) ? Number(rawLength) : null;
+  let data: ReadableStream | ArrayBuffer;
+  if (declared !== null && Number.isSafeInteger(declared)) {
+    if (declared === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
+    if (declared > CHUNK_SIZE) throw new HttpError(413, MESSAGES.chunkTooLarge);
+    const body = c.req.raw.body;
+    if (body) data = body;
+    else {
+      const buf = await c.req.arrayBuffer();
+      if (buf.byteLength === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
+      if (buf.byteLength > CHUNK_SIZE) throw new HttpError(413, MESSAGES.chunkTooLarge);
+      data = buf;
+    }
+  } else {
+    // 未知长度客户端退回整片读取
+    const buf = await c.req.arrayBuffer();
+    if (buf.byteLength === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
+    if (buf.byteLength > CHUNK_SIZE) throw new HttpError(413, MESSAGES.chunkTooLarge);
+    data = buf;
+  }
 
   // 同片重传覆盖 etag：R2 只保留最后一次 uploadPart 的结果
   const etag = await uploadMultipartPart(env.FILE_STORE, fileKey(task.code), r2UploadId, index + 1, data);

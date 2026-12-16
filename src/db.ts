@@ -182,6 +182,7 @@ export async function insertFile(db: D1Database, file: NewFile): Promise<void> {
       file.isText ? 1 : 0,
     )
     .run();
+  invalidateStorageUsed();
 }
 
 /** 下载计数：已达上限时不递增并返回 false */
@@ -196,11 +197,21 @@ export async function incrementDownload(db: D1Database, code: string): Promise<b
   return result.meta.changes > 0;
 }
 
-/** 删除记录并释放取件码 */
+const STORAGE_USED_TTL_MS = 5000;
+let storageUsedCache: { used: number; at: number } | null = null;
+
+const invalidateStorageUsed = (): void => {
+  storageUsedCache = null;
+};
+
 /** 全站已用存储（以 D1 实际记录求和，避免计数器漂移；缩略图不计入） */
 export async function getStorageUsed(db: D1Database): Promise<number> {
+  const now = Date.now();
+  if (storageUsedCache && now - storageUsedCache.at < STORAGE_USED_TTL_MS) return storageUsedCache.used;
   const row = await db.prepare('SELECT COALESCE(SUM(size),0) AS used FROM fc_files').first<{ used: number }>();
-  return row?.used ?? 0;
+  const used = row?.used ?? 0;
+  storageUsedCache = { used, at: now };
+  return used;
 }
 
 /** 标记文件已有缩略图（不可重复设置） */
@@ -216,6 +227,7 @@ export async function deleteFileRecord(db: D1Database, id: number): Promise<void
   const row = await db.prepare('SELECT code FROM fc_files WHERE id = ?').bind(id).first<{ code: string }>();
   if (!row) return;
   await db.prepare('DELETE FROM fc_files WHERE id = ?').bind(id).run();
+  invalidateStorageUsed();
   await releaseCode(db, row.code);
 }
 
@@ -228,6 +240,7 @@ export async function takeExpiredFiles(db: D1Database): Promise<FileRecord[]> {
   if (!files.length) return files;
 
   await db.prepare("DELETE FROM fc_files WHERE datetime(expire_at) <= datetime('now')").run();
+  invalidateStorageUsed();
   await Promise.all(files.map((f) => releaseCode(db, f.code)));
   await cleanupUsedCodes(db);
   return files;

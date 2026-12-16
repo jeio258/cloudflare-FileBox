@@ -11,13 +11,13 @@ import { assertUploadAllowed } from '../auth';
 import { buildDownloadResponse, readThumb, resolveShare, saveThumb } from '../files';
 import { allocateCodeRun, chunkAbort, chunkComplete, chunkInit, chunkPut, chunkStatus, uploadFile, uploadText } from '../upload';
 import { enforceRateFor } from '../rate';
-import { MESSAGES, getBaseUrl, getClientIp, isValidCode, toInt } from '../utils';
+import { MESSAGES, getClientIp, isValidCode, toInt } from '../utils';
 import { generateQRCodeGIF } from '../qr';
+import { cached } from '../cache';
 import { errorPage } from '../templates/pages';
-import { html, json, codeOf, isHead, pathParam, type Ctx } from '../respond';
+import { html, json, baseUrlOf, codeOf, isHead, pathParam, type Ctx } from '../respond';
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
-const baseUrl = (c: Ctx) => getBaseUrl(new URL(c.req.url).origin, c.req.header('host'));
 
 export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
   app.post(
@@ -104,16 +104,19 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
     }),
   );
 
-  app.get('/qrcode/:code', async (c) => {
-    const code = pathParam(c, 'code');
-    if (!isValidCode(code)) return c.text('Invalid code', 400);
-    if (!(await getFileByCode(c.env.DB, code))) return c.text('File not found', 404);
+  app.get('/qrcode/:code', (c) =>
+    cached(c, 86400, async () => {
+      const code = pathParam(c, 'code');
+      if (!isValidCode(code)) return c.text('Invalid code', 400);
+      if (!(await getFileByCode(c.env.DB, code))) return c.text('File not found', 404);
 
-    const gif = generateQRCodeGIF(`${baseUrl(c)}/r/${code}`);
-    return new Response(gif as unknown as BodyInit, {
-      headers: { 'Content-Type': 'image/gif', 'Cache-Control': IMMUTABLE },
-    });
-  });
+      // 页面显示宽度 110px，116 对应 scale 4，足够清晰且体积减半以上
+      const gif = generateQRCodeGIF(`${baseUrlOf(c)}/r/${code}`, 116);
+      return new Response(gif as unknown as BodyInit, {
+        headers: { 'Content-Type': 'image/gif', 'Cache-Control': IMMUTABLE },
+      });
+    }),
+  );
 
   app.get(
     '/api/codes/:count',

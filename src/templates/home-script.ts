@@ -4,7 +4,7 @@
  */
 import { TRANSFER_JS } from './transfer';
 
-export const HOME_SCRIPT = `
+const HOME_SCRIPT = `
     ${TRANSFER_JS}
     var CFG = window.__fcb || {};
     var CHUNK_THRESHOLD = CFG.chunkThreshold || 104857600;

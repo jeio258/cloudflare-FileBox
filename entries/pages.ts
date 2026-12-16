@@ -9,10 +9,14 @@ import { runMaintenance } from '../src/maintenance';
 
 const INTERVAL_MS = 30 * 60 * 1000;
 const LOCK_KEY = 'maintenance_at';
+/** 本 isolate 上次探查时间：30 分钟内不再打 D1，避免每请求两条写语句 */
+let lastProbe = 0;
 
 /** 原子抢锁：把 maintenance_at 从"旧值"改成"现在"成功的那一个请求才执行清理 */
 async function claimMaintenance(env: Env): Promise<boolean> {
   const now = Date.now();
+  if (now - lastProbe < INTERVAL_MS) return false;
+  lastProbe = now;
   try {
     await env.DB.prepare("INSERT OR IGNORE INTO fc_settings(key, value) VALUES(?1, '0')")
       .bind(LOCK_KEY)

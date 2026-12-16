@@ -1,4 +1,4 @@
-# FileCodeBox Worker
+# cloudflare-FileBox
 
 > 像取快递一样取文件 — Cloudflare Workers 重写版
 
@@ -336,7 +336,7 @@ FileCodeBox-worker/
 │   ├── respond.ts             # 响应层：json/html/compat 三种出口 + 参数提取
 │   ├── qr.ts                  # 二维码
 │   ├── routes/
-│   │   ├── static.ts          # 静态资源（css / home.js / bg.webp）
+│   │   ├── static.ts          # 静态资源（css / home.js）
 │   │   ├── pages.ts           # 页面（首页 / 取件落地 / 取件页）
 │   │   ├── api.ts             # 业务 API（上传 / 读取 / 批量码 / 缩略图）
 │   │   ├── admin.ts           # 管理面板 / 设置 / 自检

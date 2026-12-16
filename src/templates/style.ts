@@ -78,12 +78,6 @@ export const STYLE = `
 body {
   font-family: var(--font-body);
   background-color: var(--color-paper);
-  /* 随机图背景：每次加载由 t.alcy.cc 返回一张图，CSP img-src 已放行该域 */
-  background-image: url("https://t.alcy.cc/ycy");
-  background-size: cover;
-  background-position: center;
-  background-repeat: no-repeat;
-  background-attachment: fixed;
   color: var(--color-ink);
   min-height: 100vh;
   line-height: 1.6;
@@ -93,7 +87,8 @@ body {
 
 ::selection { background: var(--color-accent-soft); }
 
-/* 背景就绪后才绘制：外部随机图不再参与首屏关键路径 */
+/* 背景就绪后才绘制：外部随机图不再参与首屏关键路径
+   随机图背景每次加载由 t.alcy.cc 返回一张图，CSP img-src 已放行该域 */
 body.bg-ready {
   background-image: url("https://t.alcy.cc/ycy");
   background-size: cover;

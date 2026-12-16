@@ -13,11 +13,10 @@ import { removeObjects } from '../storage';
 import { CHUNK_SIZE, fileKey, toInt } from '../utils';
 import { turnstileConfigured } from '../turnstile';
 import { adminLoginPage, adminPanel, adminSettingsPage } from '../templates/pages';
-import { json, type Ctx } from '../respond';
+import { json, noStore, type Ctx } from '../respond';
 
 const FILTER_DEFAULTS: FileFilters = { keyword: '', dateFrom: '', dateTo: '', sort: 'newest' };
 const PAGE_SIZE = 50;
-const noStore = (c: Ctx) => c.header('Cache-Control', 'no-store');
 
 function readFilters(c: Ctx): FileFilters {
   return {

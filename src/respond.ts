@@ -9,12 +9,12 @@
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Env } from './types';
-import { MESSAGES, publicMessage, statusOf } from './utils';
+import { MESSAGES, getBaseUrl, publicMessage, statusOf } from './utils';
 import { errorPage } from './templates/pages';
 
 export type Ctx = Context<{ Bindings: Env }>;
 
-export const statusCode = (e: unknown, fallback = 500) => statusOf(e, fallback) as ContentfulStatusCode;
+const statusCode = (e: unknown, fallback = 500) => statusOf(e, fallback) as ContentfulStatusCode;
 
 export const json =
   (fn: (c: Ctx) => Promise<Response>) =>
@@ -61,3 +61,8 @@ export const codeOf = (c: Ctx): string =>
 export const pathParam = (c: Ctx, name: string): string => (c.req.param(name) ?? '').trim();
 
 export const isHead = (c: Ctx): boolean => c.req.method === 'HEAD';
+
+export const baseUrlOf = (c: Ctx): string => getBaseUrl(new URL(c.req.url).origin, c.req.header('host'));
+
+/** 私密内容禁止缓存 */
+export const noStore = (c: Ctx) => c.header('Cache-Control', 'no-store');
