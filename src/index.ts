@@ -37,15 +37,22 @@ const CSP =
 app.use('*', async (c, next) => {
   await next();
 
-  // 注意：c.html()/c.json() 返回的响应头是 immutable，直接 set 会抛
-  // TypeError: Can't modify immutable headers —— 必须重建响应再写头。
-  const headers = new Headers(c.res.headers);
-  // 私密内容与状态接口一律不缓存（页面另在各自路由设 no-store）
-  if (c.req.path.startsWith('/api/')) headers.set('Cache-Control', 'no-store');
-  headers.set('Referrer-Policy', 'no-referrer');
-  headers.set('Content-Security-Policy', CSP);
+  const applyHeaders = (headers: Headers) => {
+    // 私密内容与状态接口一律不缓存（页面另在各自路由设 no-store）
+    if (c.req.path.startsWith('/api/')) headers.set('Cache-Control', 'no-store');
+    headers.set('Referrer-Policy', 'no-referrer');
+    headers.set('Content-Security-Policy', CSP);
+  };
 
-  c.res = new Response(c.res.body, { status: c.res.status, statusText: c.res.statusText, headers });
+  // 可写时直接改响应头，不重建 Response：重建会把流式响应体再包一层，
+  // 下载等流式响应会被多一层转发。只有 immutable 头（c.html()/c.json()）才重建。
+  try {
+    applyHeaders(c.res.headers);
+  } catch {
+    const headers = new Headers(c.res.headers);
+    applyHeaders(headers);
+    c.res = new Response(c.res.body, { status: c.res.status, statusText: c.res.statusText, headers });
+  }
 });
 
 // ===================== 惰性建表 =====================

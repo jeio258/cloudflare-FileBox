@@ -64,6 +64,7 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
       });
       if (lookup.status === 'notFound') return c.text('Not found', 404);
       if (lookup.status === 'maxExceeded') return c.text('Max downloads exceeded', 403);
+      if (lookup.status === 'rangeNotSatisfiable') return c.text('Range Not Satisfiable', 416);
       return c.text(await lookup.obj.text());
     }),
   );
@@ -75,14 +76,21 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
         count: true,
         isHead: isHead(c),
         clientIp: getClientIp(c.req.raw.headers),
-        range: c.req.raw.headers,
+        rangeHeader: c.req.header('range'),
+        ifRange: c.req.header('if-range'),
       });
+      if (lookup.status === 'rangeNotSatisfiable') {
+        return new Response(null, {
+          status: 416,
+          headers: { 'Content-Range': `bytes */${lookup.file.size}`, 'Accept-Ranges': 'bytes' },
+        });
+      }
       if (lookup.status === 'notFound' || lookup.status === 'maxExceeded') {
         const { wallpaperUrl } = await getConfig(c.env);
         if (lookup.status === 'notFound') return c.html(errorPage(MESSAGES.notFound, '该文件可能已被清理', wallpaperUrl), 404);
         return c.html(errorPage(MESSAGES.maxExceeded, '该文件的下载次数已用完', wallpaperUrl), 403);
       }
-      return buildDownloadResponse(lookup.file, lookup.obj, isHead(c), c.req.raw.headers.has('range'));
+      return buildDownloadResponse(lookup.file, lookup.obj, isHead(c), lookup.range);
     }),
   );
 

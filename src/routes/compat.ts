@@ -68,6 +68,7 @@ async function selectHandler(c: Ctx, count: boolean): Promise<Response> {
   });
   if (lookup.status === 'notFound') return compatFail(c, 404, MESSAGES.notFound);
   if (lookup.status === 'maxExceeded') return compatFail(c, 403, MESSAGES.maxExceeded);
+  if (lookup.status === 'rangeNotSatisfiable') return compatFail(c, 416, MESSAGES.rangeNotSatisfiable);
 
   const { file, obj } = lookup;
   return compatOk(c, {
@@ -87,10 +88,21 @@ register(
   '/share/download',
   compat(async (c) => {
     const isHead = c.req.method === 'HEAD';
-    const lookup = await resolveShare(c.env, codeOf(c), { count: true, isHead, range: c.req.raw.headers });
+    const lookup = await resolveShare(c.env, codeOf(c), {
+      count: true,
+      isHead,
+      rangeHeader: c.req.header('range'),
+      ifRange: c.req.header('if-range'),
+    });
+    if (lookup.status === 'rangeNotSatisfiable') {
+      return new Response(null, {
+        status: 416,
+        headers: { 'Content-Range': `bytes */${lookup.file.size}`, 'Accept-Ranges': 'bytes' },
+      });
+    }
     if (lookup.status === 'notFound') return compatFail(c, 404, MESSAGES.notFound);
     if (lookup.status === 'maxExceeded') return compatFail(c, 403, MESSAGES.maxExceeded);
-    return buildDownloadResponse(lookup.file, lookup.obj, isHead, c.req.raw.headers.has('range'));
+    return buildDownloadResponse(lookup.file, lookup.obj, isHead, lookup.range);
   }),
 );
 

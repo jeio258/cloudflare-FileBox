@@ -5,12 +5,14 @@
 
 import type { Env, FileRecord } from './types';
 import {
+  type ByteRange,
   HttpError,
   MAX_THUMB_BYTES,
   MESSAGES,
   ORPHAN_GRACE_MS,
   RATE_LIMITS,
   fileKey,
+  parseByteRange,
   stripFilePrefix,
   thumbKey,
 } from './utils';
@@ -19,18 +21,35 @@ import { deleteFileRecord, findExistingCodes, getFileByCode, incrementDownload, 
 import { listFileObjects, putThumbObject, readThumbObject, removeObject, removeObjects } from './storage';
 
 export type ShareLookup =
-  | { status: 'ok'; file: FileRecord; obj: R2ObjectBody }
+  | { status: 'ok'; file: FileRecord; obj: R2ObjectBody; range?: ByteRange }
   | { status: 'maxExceeded'; file: FileRecord; obj: R2ObjectBody }
+  | { status: 'rangeNotSatisfiable'; file: FileRecord }
   | { status: 'notFound' };
 
 /**
  * 解析取件码。count=true 且非 HEAD 时递增查看/下载计数（达上限返回 maxExceeded）。
  * textOnly=true 时非文本记录视为不存在（文本接口专用）。
  */
+/** If-Range 校验：ETag 强匹配，或日期与对象上传时间一致（秒级）；不匹配则忽略 Range 回完整内容 */
+function ifRangeMatches(value: string, obj: R2ObjectBody): boolean {
+  const v = value.trim();
+  if (v.startsWith('"') || v.startsWith('W/')) return v === obj.httpEtag;
+  const at = Date.parse(v);
+  if (Number.isNaN(at)) return false;
+  return Math.floor(at / 1000) === Math.floor(obj.uploaded.getTime() / 1000);
+}
+
 export async function resolveShare(
   env: Env,
   code: string,
-  opts: { count: boolean; isHead: boolean; textOnly?: boolean; clientIp?: string; range?: Headers },
+  opts: {
+    count: boolean;
+    isHead: boolean;
+    textOnly?: boolean;
+    clientIp?: string;
+    rangeHeader?: string | null;
+    ifRange?: string | null;
+  },
 ): Promise<ShareLookup> {
   if (!code) throw new HttpError(422, MESSAGES.missingCode);
 
@@ -44,41 +63,62 @@ export async function resolveShare(
   }
   if (opts.textOnly && !file.isText) return { status: 'notFound' };
 
-  // 带 Range 的请求是断点续传：不重复计数，避免一次下载被记多次
-  const ranged = !!opts.range?.has('range');
-  const obj = await env.FILE_STORE.get(fileKey(code), ranged ? { range: opts.range } : undefined);
+  // 自己解析 Range 并校验：非法/多段忽略（回整文件 200），越界回 416；
+  // 不把原始 Range 头交给 R2（无法满足时 R2 抛异常会变成 500）
+  const parsed = parseByteRange(opts.rangeHeader, file.size);
+  if (parsed === 'unsatisfiable') return { status: 'rangeNotSatisfiable', file };
+
+  let range: ByteRange | undefined = parsed ?? undefined;
+  const key = fileKey(code);
+  const getObj = (r?: ByteRange) => env.FILE_STORE.get(key, r ? { range: r } : undefined);
+
+  // 续传（起始偏移 > 0 且该文件已有过计数）不重复计数；首次请求（含 bytes=0-）计一次
+  const resumed = !!range && range.offset > 0 && file.downloadCount > 0;
+  const countNeeded = opts.count && !opts.isHead && !resumed;
+
+  // 取对象与计数并行，缩短首字节等待
+  const [obj0, inc0] = await Promise.all([
+    getObj(range),
+    countNeeded ? incrementDownload(env.DB, code) : Promise.resolve(null),
+  ]);
+  let obj = obj0;
+  let inc = inc0;
   if (!obj) return { status: 'notFound' };
 
-  if (opts.count && !opts.isHead && !ranged && !(await incrementDownload(env.DB, code))) {
-    return { status: 'maxExceeded', file, obj };
+  // If-Range 不匹配（同一取件码换了对象）：忽略 Range 回完整文件，并按一次新下载计数
+  if (range && opts.ifRange && !ifRangeMatches(opts.ifRange, obj)) {
+    obj = await getObj();
+    if (!obj) return { status: 'notFound' };
+    range = undefined;
+    if (resumed && opts.count && !opts.isHead) inc = await incrementDownload(env.DB, code);
   }
-  return { status: 'ok', file, obj };
+
+  if (inc === false) return { status: 'maxExceeded', file, obj };
+  return { status: 'ok', file, obj, range };
 }
 
 /**
  * 下载响应：RFC 5987 文件名 + 实际长度；HEAD 不带 body。
- * 支持 Range：R2 直接返回分段，状态 206，浏览器断点续传不再重拉整个文件。
+ * 带已校验的 Range 时回 206 + Content-Range；ETag / Last-Modified 供浏览器断点续传校验。
  */
 export function buildDownloadResponse(
   file: FileRecord,
   obj: R2ObjectBody,
   isHead: boolean,
-  ranged = false,
+  range?: ByteRange,
 ): Response {
   const headers = new Headers({
     'Content-Type': file.mimeType || 'application/octet-stream',
     'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
     'X-Content-Type-Options': 'nosniff',
     'Accept-Ranges': 'bytes',
+    ETag: obj.httpEtag,
+    'Last-Modified': obj.uploaded.toUTCString(),
   });
 
-  // 只有客户端真的发了 Range 才回 206；否则一律完整 200（本地 R2 无 Range 也会带 range 字段）
-  const range = ranged ? obj.range : undefined;
   if (range) {
-    const start = 'offset' in range ? (range.offset ?? 0) : 0;
-    const length = 'length' in range && range.length !== undefined ? range.length : obj.size;
-    headers.set('Content-Length', String(length));
-    headers.set('Content-Range', `bytes ${start}-${start + length - 1}/${file.size}`);
+    headers.set('Content-Length', String(range.length));
+    headers.set('Content-Range', `bytes ${range.offset}-${range.offset + range.length - 1}/${file.size}`);
     return new Response(isHead ? null : obj.body, { status: 206, headers });
   }
 

@@ -54,6 +54,7 @@ export const MESSAGES = {
   notFound: '文件不存在或已过期',
   maxExceeded: '已达最大下载次数',
   thumbExists: '缩略图已存在',
+  rangeNotSatisfiable: '请求范围无效',
   internal: '服务器内部错误',
 } as const;
 
@@ -229,3 +230,50 @@ export const toBoundedInt = (v: unknown, fallback: number, max: number): number 
   if (n < 1) return fallback;
   return Math.min(n, max);
 };
+
+
+// ===================== Range 解析 =====================
+
+/** 单段字节范围（已按文件大小校验） */
+export interface ByteRange {
+  offset: number;
+  length: number;
+}
+
+/**
+ * 解析请求的单个 Range 头（bytes=start-end / start- / -suffix）。
+ * 返回 null 表示忽略 Range（未提供、语法非法或多段）：按完整 200 响应；
+ * 返回 'unsatisfiable' 表示范围无法满足（越界/空范围）：应回 416。
+ * 不把 Range 头原样交给 R2 —— 无法满足时 R2 会抛异常导致 500。
+ */
+export function parseByteRange(header: string | null | undefined, size: number): ByteRange | 'unsatisfiable' | null {
+  if (!header) return null;
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(header.trim());
+  if (!m) return null; // 非法或多段 Range：忽略，回完整内容
+  const [, first, last] = m;
+  if (!first && !last) return null;
+  if (size <= 0) return 'unsatisfiable';
+
+  if (!first) {
+    // 后缀范围 bytes=-N：取末尾 N 字节
+    const suffix = Number(last);
+    if (!Number.isSafeInteger(suffix) || suffix < 0) return null;
+    if (suffix === 0) return 'unsatisfiable';
+    const offset = Math.max(0, size - suffix);
+    return { offset, length: size - offset };
+  }
+
+  const start = Number(first);
+  if (!Number.isSafeInteger(start)) return null;
+  if (start >= size) return 'unsatisfiable';
+
+  let end: number;
+  if (last === '') end = size - 1;
+  else {
+    const e = Number(last);
+    if (!Number.isSafeInteger(e)) return null;
+    if (e < start) return null; // last-byte-pos < first-byte-pos：该范围无效，忽略
+    end = Math.min(e, size - 1);
+  }
+  return { offset: start, length: end - start + 1 };
+}
