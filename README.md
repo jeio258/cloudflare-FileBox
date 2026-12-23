@@ -6,8 +6,8 @@
 
 ## ✨ 功能
 
-- 📤 **上传文件** — 拖拽/粘贴/多选；获取 4 位纯数字取件码，存入 R2（>100MB 自动分片，上限后台可调，默认 300MB）
-- 🧩 **R2 原生分片** — 30MiB/片，3 路并发、单片重试、断点续传（status 跳过已传片）；对外仍是 `upload_id/total_chunks`
+- 📤 **上传文件** — 拖拽/粘贴/多选；获取 4 位纯数字取件码，存入 R2（超过 25MB 自动分片，上限后台可调，默认 300MB）
+- 🧩 **R2 原生分片** — 8MiB/片，3 路并发、单片重试、断点续传（status 跳过已传片）；对外仍是 `upload_id/total_chunks`
 - 🔢 **批量连号** — 多文件时服务端分配连号取件码（独立限流 3 次/分）
 - 🖼️ **图片缩略图** — 浏览器端生成 webp（≤128KB），取件页预览；每文件一次、删除/过期级联
 - 📝 **文本分享** — 粘贴文本即得取件码，页面内直接阅读
@@ -362,7 +362,7 @@ FileCodeBox-worker/
 - **分层单向依赖**：`utils` → `db`/`storage` → `config`/`expire` → `files`/`upload` → `auth` → `respond` → `routes/*` → `index`。路由只做参数与响应转换，业务逻辑单一实现
 - **命名边界**：数据库行为 snake_case（仅 `db.ts` 内），对外一律 camelCase 领域模型；线缆字段维持既有契约
 - **配置单一来源**：上限/有效期/配额/开关只存 D1 设置（后台可改），代码内置默认值兜底；不再读取部署变量
-- **上传实现**：普通上传零拷贝（请求体直接交给 R2，字节不过 JS，缺 `Content-Length` 返回 411）；>100MB 走 R2 原生 multipart 分片（30MiB/片，etag 存 D1，complete 不再读回重写）
+- **上传实现**：普通上传零拷贝（请求体直接交给 R2，字节不过 JS，缺 `Content-Length` 返回 411）；超过 25MB 走 R2 原生 multipart 分片（8MiB/片，etag 存 D1，complete 不再读回重写）
 - **响应与错误**：`respond.ts` 统一 json/html/compat 三种出口；业务错误 `HttpError`，未知异常掩码并记录
 - **测试**：`npm run smoke <域名>` 打真实地址 7 项；`scripts/browser-test.mjs` 端到端
 - **取件码复用机制**：原子抢占（`claimCode`）+ 删除/过期/取消后 `releaseCode` 释放，可循环使用

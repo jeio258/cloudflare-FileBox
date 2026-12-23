@@ -4,10 +4,16 @@
 
 // ===================== 常量 =====================
 
-/** R2 multipart 单块大小；非尾块必须严格等长（R2 约束），内存峰值即此值 */
-export const CHUNK_SIZE = 30 * 1024 * 1024;
-/** 免费计划单请求体上限 100MB；超过需走分片上传 */
-export const PLAIN_UPLOAD_LIMIT = 100 * 1024 * 1024;
+/**
+ * R2 multipart 单块大小；非尾块必须严格等长（R2 约束），内存峰值即此值。
+ * 选 8MiB：满足 R2 multipart 最小 5MiB，1GiB 上限下最多 128 片，远小于 R2 10000 片上限。
+ */
+export const CHUNK_SIZE = 8 * 1024 * 1024;
+/**
+ * 分片阈值：超过该体积改走分片；低于 Workers 100MB 单请求上限，
+ * 弱网下单片失败重传代价小。
+ */
+export const CHUNK_THRESHOLD = 25 * 1024 * 1024;
 export const DEFAULT_MAX_SIZE = 300 * 1024 * 1024;
 export const DEFAULT_EXPIRE_DAYS = 7;
 export const MAX_TEXT_BYTES = 512 * 1024;

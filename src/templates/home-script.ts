@@ -7,8 +7,8 @@ import { TRANSFER_JS } from './transfer';
 const HOME_SCRIPT = `
     ${TRANSFER_JS}
     var CFG = window.__fcb || {};
-    var CHUNK_THRESHOLD = CFG.chunkThreshold || 104857600;
-    var CHUNK_SIZE = CFG.chunkSize || 31457280;
+    var CHUNK_THRESHOLD = CFG.chunkThreshold || 26214400;
+    var CHUNK_SIZE = CFG.chunkSize || 8388608;
     var MAX_TEXT_BYTES = CFG.maxTextBytes || 524288;
     var pendingFiles = [];
     var SEND_LABEL = '发件并获取取件码';

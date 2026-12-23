@@ -9,7 +9,7 @@ import { getConfig } from '../config';
 import { getFileByCode } from '../db';
 import { homePage, retrievePage, filePage } from '../templates/pages';
 import { turnstileConfigured, turnstileSiteKey } from '../turnstile';
-import { PLAIN_UPLOAD_LIMIT } from '../utils';
+import { CHUNK_THRESHOLD } from '../utils';
 import { baseUrlOf, noStore, pathParam, type Ctx } from '../respond';
 import { cached } from '../cache';
 
@@ -18,7 +18,7 @@ async function renderHome(c: Ctx): Promise<Response> {
   const config = await getConfig(c.env);
   return c.html(
     homePage({
-      chunkThreshold: Math.min(config.maxSize, PLAIN_UPLOAD_LIMIT),
+      chunkThreshold: Math.min(config.maxSize, CHUNK_THRESHOLD),
       maxFileSize: config.maxSize,
       defaultExpireDays: config.defaultExpireDays,
       turnstileSiteKey: config.turnstileEnabled && turnstileConfigured(c.env) ? turnstileSiteKey(c.env) : '',
