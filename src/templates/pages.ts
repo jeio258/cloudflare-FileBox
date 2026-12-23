@@ -425,7 +425,7 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
                     }
                     parts.push(r.value);
                     got += r.value.length;
-                    total += r.value.length - segLoaded[idx];
+                    total += r.value.length;
                     segLoaded[idx] = got;
                     paint(false);
                     return pump();
