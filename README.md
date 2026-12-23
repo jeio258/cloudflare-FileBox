@@ -364,6 +364,7 @@ FileCodeBox-worker/
 - **配置单一来源**：上限/有效期/配额/开关只存 D1 设置（后台可改），代码内置默认值兜底；不再读取部署变量
 - **上传实现**：普通上传零拷贝（请求体直接交给 R2，字节不过 JS，缺 `Content-Length` 返回 411）；超过 25MB 走 R2 原生 multipart 分片（8MiB/片，etag 存 D1，complete 不再读回重写）
 - **响应与错误**：`respond.ts` 统一 json/html/compat 三种出口；业务错误 `HttpError`，未知异常掩码并记录
+- **下载实现**：`/api/download/:code` 从入口数据面直出（不经 Hono 路由与全局中间件），R2 流式返回 `ETag` / `Range` / `If-Range` 与 206；8–128MB 文件前端并行 Range 分段下载，失败回退原生
 - **测试**：`npm run smoke <域名>` 打真实地址 7 项；`scripts/browser-test.mjs` 端到端
 - **取件码复用机制**：原子抢占（`claimCode`）+ 删除/过期/取消后 `releaseCode` 释放，可循环使用
 - **下载计数**：`incrementDownload` 原子更新，避免并发超限；HEAD 不计数

@@ -150,6 +150,14 @@ export async function getSchemaVersion(db: D1Database): Promise<number> {
   }
 }
 
+/** 惰性建表：当前 isolate 已确认版本一致则不再查库（入口与 Hono 路径共用） */
+let readySchemaVersion: number | null = null;
+export async function ensureSchema(db: D1Database): Promise<void> {
+  if (readySchemaVersion === SCHEMA_VERSION) return;
+  if ((await getSchemaVersion(db)) !== SCHEMA_VERSION) await initDB(db);
+  readySchemaVersion = SCHEMA_VERSION;
+}
+
 // ===================== 文件 =====================
 
 export async function getFileByCode(db: D1Database, code: string): Promise<FileRecord | null> {
@@ -191,6 +199,18 @@ export async function incrementDownload(db: D1Database, code: string): Promise<b
     .prepare(
       `UPDATE fc_files SET download_count = download_count + 1
        WHERE code = ? AND (max_downloads < 0 OR download_count < max_downloads)`,
+    )
+    .bind(code)
+    .run();
+  return result.meta.changes > 0;
+}
+
+/** 首段补计：仅当 download_count = 0 时原子 +1，并发多段只会有一次成功 */
+export async function claimFirstDownload(db: D1Database, code: string): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE fc_files SET download_count = download_count + 1
+       WHERE code = ? AND download_count = 0 AND (max_downloads < 0 OR download_count < max_downloads)`,
     )
     .bind(code)
     .run();
@@ -264,22 +284,20 @@ export async function findExistingCodes(db: D1Database, codes: string[]): Promis
 
 // ===================== 取件码占用 =====================
 
-export async function isCodeTaken(db: D1Database, code: string): Promise<boolean> {
-  const row = await db
-    .prepare(
-      `SELECT 1 FROM fc_used_codes WHERE code = ?
-       UNION ALL
-       SELECT 1 FROM fc_files WHERE code = ? AND datetime(expire_at) > datetime('now')
-       LIMIT 1`,
-    )
-    .bind(code, code)
-    .first();
-  return row !== null;
-}
-
-/** 原子抢占：INSERT OR IGNORE + changes，并发同码仅一个成功 */
+/**
+ * 原子抢占取件码：单条语句同时排除占用表与未过期的真实文件记录，
+ * INSERT OR IGNORE 的 changes 即并发门闩。
+ */
 export async function claimCode(db: D1Database, code: string): Promise<boolean> {
-  const result = await db.prepare('INSERT OR IGNORE INTO fc_used_codes(code) VALUES (?)').bind(code).run();
+  const result = await db
+    .prepare(
+      `INSERT OR IGNORE INTO fc_used_codes(code)
+       SELECT ?1 WHERE NOT EXISTS (
+         SELECT 1 FROM fc_files WHERE code = ?1 AND datetime(expire_at) > datetime('now')
+       )`,
+    )
+    .bind(code)
+    .run();
   return result.meta.changes === 1;
 }
 
@@ -433,14 +451,6 @@ export async function getChunkTask(db: D1Database, uploadId: string): Promise<Ch
   return row ? toChunkTask(row) : null;
 }
 
-/** 刷活：断点续传中的任务不会被超时回收 */
-export async function touchChunkTask(db: D1Database, uploadId: string): Promise<void> {
-  await db
-    .prepare('UPDATE fc_chunk_uploads SET updated_at = ? WHERE upload_id = ?')
-    .bind(new Date().toISOString(), uploadId)
-    .run();
-}
-
 export async function deleteChunkTask(db: D1Database, uploadId: string): Promise<void> {
   await db.prepare('DELETE FROM fc_chunk_uploads WHERE upload_id = ?').bind(uploadId).run();
 }
@@ -461,11 +471,12 @@ export async function takeStaleChunkTasks(db: D1Database, olderThanMs: number): 
 
 // ===================== 分片 etag =====================
 
+/** 写入分片 etag 并刷活任务：两条语句一次 batch，省一次 D1 往返 */
 export async function saveChunkPart(db: D1Database, uploadId: string, partIndex: number, etag: string): Promise<void> {
-  await db
-    .prepare('INSERT OR REPLACE INTO fc_chunk_parts(upload_id, part_index, etag) VALUES (?,?,?)')
-    .bind(uploadId, partIndex, etag)
-    .run();
+  await db.batch([
+    db.prepare('INSERT OR REPLACE INTO fc_chunk_parts(upload_id, part_index, etag) VALUES (?,?,?)').bind(uploadId, partIndex, etag),
+    db.prepare('UPDATE fc_chunk_uploads SET updated_at = ? WHERE upload_id = ?').bind(new Date().toISOString(), uploadId),
+  ]);
 }
 
 /** 已上传分片（part_index 升序） */

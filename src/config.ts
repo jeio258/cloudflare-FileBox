@@ -37,9 +37,11 @@ const CONFIG_READ_KEYS = [
 /** 总占用上限的硬上限（10TB），防误配成天文数字 */
 const MAX_TOTAL_STORAGE = 10 * 1024 ** 4;
 
-export async function getConfig(env: Env): Promise<RuntimeConfig> {
-  const settings = await getSettings(env.DB, CONFIG_READ_KEYS).catch(() => ({}) as Record<string, string>);
+/** 配置 isolate 短缓存：上传/下载等热路径免每次查 D1；写入设置时立即失效 */
+const CONFIG_TTL_MS = 5000;
+let configCache: { at: number; value: RuntimeConfig } | null = null;
 
+function buildConfig(settings: Record<string, string>): RuntimeConfig {
   return {
     maxSize: toBoundedInt(settings[CONFIG_KEYS.maxSize], DEFAULT_MAX_SIZE, MAX_CONFIG_SIZE),
     defaultExpireDays: toBoundedInt(
@@ -52,6 +54,22 @@ export async function getConfig(env: Env): Promise<RuntimeConfig> {
     turnstileEnabled: (settings[CONFIG_KEYS.turnstileEnabled] ?? '0') === '1',
     wallpaperUrl: normalizeWallpaperUrl(settings[CONFIG_KEYS.wallpaperUrl] ?? ''),
   };
+}
+
+export async function getConfig(env: Env): Promise<RuntimeConfig> {
+  const now = Date.now();
+  if (configCache && now - configCache.at < CONFIG_TTL_MS) return configCache.value;
+
+  let settings: Record<string, string>;
+  try {
+    settings = await getSettings(env.DB, CONFIG_READ_KEYS);
+  } catch {
+    // D1 异常时回落默认值，但不缓存，避免故障被放大 5 秒
+    return buildConfig({});
+  }
+  const value = buildConfig(settings);
+  configCache = { at: now, value };
+  return value;
 }
 
 /**
@@ -107,6 +125,7 @@ export async function updateConfig(env: Env, patch: Record<string, unknown>): Pr
     }
   }
   await Promise.all(writes);
+  configCache = null;
   return getConfig(env);
 }
 

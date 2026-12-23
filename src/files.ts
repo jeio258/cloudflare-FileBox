@@ -17,7 +17,7 @@ import {
   thumbKey,
 } from './utils';
 import { allowRate } from './rate';
-import { deleteFileRecord, findExistingCodes, getFileByCode, incrementDownload, markFileThumb } from './db';
+import { claimFirstDownload, deleteFileRecord, findExistingCodes, getFileByCode, incrementDownload, markFileThumb } from './db';
 import { listFileObjects, putThumbObject, readThumbObject, removeObject, removeObjects } from './storage';
 
 export type ShareLookup =
@@ -49,6 +49,8 @@ export async function resolveShare(
     clientIp?: string;
     rangeHeader?: string | null;
     ifRange?: string | null;
+    /** 计数可丢后台时（ctx.waitUntil）的调度器 */
+    defer?: (task: Promise<unknown>) => void;
   },
 ): Promise<ShareLookup> {
   if (!code) throw new HttpError(422, MESSAGES.missingCode);
@@ -72,28 +74,58 @@ export async function resolveShare(
   const key = fileKey(code);
   const getObj = (r?: ByteRange) => env.FILE_STORE.get(key, r ? { range: r } : undefined);
 
-  // 续传（起始偏移 > 0 且该文件已有过计数）不重复计数；首次请求（含 bytes=0-）计一次
-  const resumed = !!range && range.offset > 0 && file.downloadCount > 0;
-  const countNeeded = opts.count && !opts.isHead && !resumed;
-
-  // 取对象与计数并行，缩短首字节等待
-  const [obj0, inc0] = await Promise.all([
-    getObj(range),
-    countNeeded ? incrementDownload(env.DB, code) : Promise.resolve(null),
-  ]);
-  let obj = obj0;
-  let inc = inc0;
-  if (!obj) return { status: 'notFound' };
-
-  // If-Range 不匹配（同一取件码换了对象）：忽略 Range 回完整文件，并按一次新下载计数
-  if (range && opts.ifRange && !ifRangeMatches(opts.ifRange, obj)) {
-    obj = await getObj();
-    if (!obj) return { status: 'notFound' };
-    range = undefined;
-    if (resumed && opts.count && !opts.isHead) inc = await incrementDownload(env.DB, code);
+  // If-Range 需要先取对象做 ETag 校验（无法并行）；否则与计数并行取对象
+  let obj: R2ObjectBody | null = null;
+  if (range && opts.ifRange) {
+    const probe = await getObj(range);
+    if (!probe) return { status: 'notFound' };
+    if (ifRangeMatches(opts.ifRange, probe)) {
+      obj = probe;
+    } else {
+      // 对象已变：忽略 Range 回完整文件
+      range = undefined;
+      obj = await getObj();
+      if (!obj) return { status: 'notFound' };
+    }
   }
 
-  if (inc === false) return { status: 'maxExceeded', file, obj };
+  // 计数策略：
+  // - 首次请求（无 Range 或起始 0）：原子严格计数，达上限返回 maxExceeded
+  // - 续传段（起始 > 0）：该文件已计过数则不重复计；从未计过（如只请求后缀）则原子补计一次
+  // - 不限次数且无 Range 的普通下载：计数丢后台，不阻塞首字节
+  let countMode: 'none' | 'increment' | 'claim' | 'defer' = 'none';
+  if (opts.count && !opts.isHead) {
+    if (range && range.offset > 0) {
+      if (file.downloadCount === 0) countMode = 'claim';
+    } else if (file.maxDownloads < 0 && !range && opts.defer) {
+      countMode = 'defer';
+    } else {
+      countMode = 'increment';
+    }
+  }
+
+  if (!obj) {
+    const counting =
+      countMode === 'increment'
+        ? incrementDownload(env.DB, code)
+        : countMode === 'claim'
+          ? claimFirstDownload(env.DB, code)
+          : null;
+    const [fetched, counted] = await Promise.all([getObj(range), counting ?? Promise.resolve(null)]);
+    if (!fetched) return { status: 'notFound' };
+    obj = fetched;
+    if (countMode === 'increment' && counted === false) {
+      return { status: 'maxExceeded', file, obj };
+    }
+  } else if (countMode === 'increment') {
+    if (!(await incrementDownload(env.DB, code))) return { status: 'maxExceeded', file, obj };
+  } else if (countMode === 'claim') {
+    await claimFirstDownload(env.DB, code);
+  }
+
+  if (countMode === 'defer' && opts.defer) {
+    opts.defer(incrementDownload(env.DB, code).catch(() => false));
+  }
   return { status: 'ok', file, obj, range };
 }
 

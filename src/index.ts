@@ -7,7 +7,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 
 import type { Env } from './types';
-import { SCHEMA_VERSION, getSchemaVersion, initDB } from './db';
+import { ensureSchema } from './db';
 import { getConfig } from './config';
 import { runMaintenance } from './maintenance';
 import { errorPage } from './templates/pages';
@@ -16,23 +16,14 @@ import { registerPageRoutes } from './routes/pages';
 import { registerApiRoutes } from './routes/api';
 import { registerAdminRoutes } from './routes/admin';
 import compatApi from './routes/compat';
+import { CSP } from './respond';
+import { handleDownloadDataPlane, matchDownloadCode } from './dataplane';
 
 const app = new Hono<{ Bindings: Env }>();
 
 // ===================== 中间件 =====================
 
 app.use('*', cors({ origin: 'self', allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'] }));
-
-const CSP =
-  "default-src 'self'; " +
-  // Cloudflare Web Analytics 由边缘自动注入，不放开会被 CSP 拦掉并产生控制台报错
-  "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com https://challenges.cloudflare.com; " +
-  "connect-src 'self' https://cloudflareinsights.com https://challenges.cloudflare.com; " +
-  "frame-src https://challenges.cloudflare.com; " +
-  "style-src 'self' 'unsafe-inline'; " +
-  "img-src 'self' https://t.alcy.cc https://q1.qlogo.cn https: data: blob:; " +
-  "object-src 'none'; " +
-  "frame-ancestors 'none';";
 
 app.use('*', async (c, next) => {
   await next();
@@ -54,17 +45,6 @@ app.use('*', async (c, next) => {
     c.res = new Response(c.res.body, { status: c.res.status, statusText: c.res.statusText, headers });
   }
 });
-
-// ===================== 惰性建表 =====================
-// 由库内 schema_version 驱动：缺表或版本落后时补建（新增表/列不会漏）。
-// 不能用"探某张老表是否存在"判断——老表存在、新表缺失时会被误判为就绪。
-let readyVersion: number | null = null;
-
-async function ensureSchema(db: D1Database): Promise<void> {
-  if (readyVersion === SCHEMA_VERSION) return;
-  if ((await getSchemaVersion(db)) !== SCHEMA_VERSION) await initDB(db);
-  readyVersion = SCHEMA_VERSION;
-}
 
 app.use('*', async (c, next) => {
   // 建表失败不阻断请求：后续查询会暴露具体错误，避免整站 500
@@ -96,7 +76,15 @@ app.all('*', async (c) => {
 // ===================== 入口 =====================
 
 export default {
-  fetch: app.fetch,
+  /** 入口：下载数据面直接从入口分流（不进 Hono 路由与全局中间件）；其余交给 Hono */
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      const url = new URL(request.url);
+      const code = matchDownloadCode(url);
+      if (code !== null) return handleDownloadDataPlane(request, env, ctx, code);
+    }
+    return app.fetch(request, env, ctx);
+  },
 
   /** Cron：幂等建表 + 过期/孤儿/限流/分片任务/无主码清理 */
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {

@@ -3,12 +3,16 @@ import { CHUNK_SIZE, MAX_TEXT_BYTES, escapeHtml, formatFileSize } from '../utils
 import { layout } from './layout';
 import { CODE_GROUPS_SCRIPT, HOME_JS } from './home-script';
 import { contentHash } from './hash';
+import { TRANSFER_JS } from './transfer';
 
 /** layout 不再包卡片，页面自行决定卡片数量（首页两张，其余一张） */
 const card = (inner: string) => `<div class="card">${inner}</div>`;
 
 /** 首页脚本内容哈希：模块加载时算一次，避免每次渲染重算大字符串 */
 const HOME_JS_HASH = contentHash(HOME_JS);
+
+/** 内联脚本里的字符串字面量：转义 `<` 防止内容提前闭合 script 标签 */
+const inlineJson = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c');
 
 // ===================== 片段 =====================
 
@@ -343,9 +347,177 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
         <div class="share-title">${escapeHtml(file.filename)}</div>
         <div class="command-box" style="align-items:center;justify-content:center">
           ${file.hasThumb ? `<img class="thumb" src="/api/thumb/${file.code}" alt="预览" loading="lazy">` : fileIconSvg()}
-          <a href="/api/download/${file.code}" class="btn btn-primary btn-auto">下载文件</a>
+          <a id="dlBtn" href="/api/download/${file.code}" class="btn btn-primary btn-auto">下载文件</a>
         </div>
-        ${fileMeta(file)}`;
+        <div class="upload-progress" id="dlProgress"><div class="upload-progress-bar" id="dlBar"></div></div>
+        <div class="upload-status" id="dlStatus"></div>
+        ${fileMeta(file)}
+        <script>
+        ${TRANSFER_JS}
+        (function () {
+          var btn = document.getElementById('dlBtn');
+          if (!btn || !window.fetch || !window.ReadableStream) return;
+          var SIZE = ${inlineJson(file.size)};
+          var NAME = ${inlineJson(file.filename)};
+          var TYPE = ${inlineJson(file.mimeType || '')};
+          var MIN = 8 * 1024 * 1024;
+          var MAX = 128 * 1024 * 1024;
+          var CHUNK = 8 * 1024 * 1024;
+          // 中等体积才启用并行分段：小文件单流已够快，超大文件避免浏览器内存压力
+          if (SIZE <= MIN || SIZE > MAX) return;
+          var conn = navigator.connection || {};
+          if (conn.saveData) return;
+          var slow = /(^|-)2g$|^3g$/.test(conn.effectiveType || '');
+          var mobile = (window.matchMedia && window.matchMedia('(max-width: 640px)').matches) || /Mobi|Android/i.test(navigator.userAgent || '');
+          var CONCURRENCY = slow ? 2 : (mobile ? 3 : 4);
+          var wrap = document.getElementById('dlProgress');
+          var bar = document.getElementById('dlBar');
+          var status = document.getElementById('dlStatus');
+          var meter = speedMeter();
+          var lastPaint = -1000;
+          var total = 0;
+          var segCount = Math.ceil(SIZE / CHUNK);
+          var segLoaded = [];
+          for (var i = 0; i < segCount; i++) segLoaded.push(0);
+          var segs = new Array(segCount);
+
+          function paint(done, note) {
+            var now = window.performance ? performance.now() : Date.now();
+            if (!done && now - lastPaint < 120) return;
+            lastPaint = now;
+            var pct = SIZE ? Math.min(100, Math.round((total / SIZE) * 100)) : 0;
+            bar.style.width = pct + '%';
+            if (done) { status.textContent = note || ('下载完成 · ' + fmtBytes(total)); return; }
+            var sp = meter(total);
+            status.textContent = pct + '% · ' + fmtBytes(total) + ' / ' + fmtBytes(SIZE) + (sp ? ' · ' + sp : '');
+          }
+          function reset() { btn.removeAttribute('aria-busy'); btn.style.pointerEvents = ''; }
+          function fallback(note) {
+            reset();
+            status.textContent = note;
+            window.location.href = btn.getAttribute('href');
+          }
+
+          function loadSegment(idx, onHeaders) {
+            var start = idx * CHUNK;
+            var end = Math.min(SIZE, start + CHUNK) - 1;
+            var attempt = 0;
+            var started = false;
+            function notifyHeaders() { if (!started) { started = true; if (onHeaders) onHeaders(); } }
+            function once() {
+              if (attempt > 0) { total -= segLoaded[idx]; segLoaded[idx] = 0; }
+              return fetch(btn.getAttribute('href'), {
+                credentials: 'same-origin',
+                headers: { Range: 'bytes=' + start + '-' + end }
+              }).then(function (res) {
+                notifyHeaders();
+                if (res.status !== 206) throw new Error('HTTP ' + res.status);
+                var reader = res.body.getReader();
+                var parts = [];
+                var got = 0;
+                function pump() {
+                  return reader.read().then(function (r) {
+                    if (r.done) {
+                      var out = new Uint8Array(got);
+                      var off = 0;
+                      for (var k = 0; k < parts.length; k++) { out.set(parts[k], off); off += parts[k].length; }
+                      return out;
+                    }
+                    parts.push(r.value);
+                    got += r.value.length;
+                    total += r.value.length - segLoaded[idx];
+                    segLoaded[idx] = got;
+                    paint(false);
+                    return pump();
+                  });
+                }
+                return pump();
+              }).catch(function (err) {
+                attempt += 1;
+                if (attempt < 3) return new Promise(function (r) { setTimeout(r, 400 * attempt); }).then(once);
+                throw err;
+              });
+            }
+            return once();
+          }
+
+          btn.addEventListener('click', function (e) {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            if (btn.getAttribute('aria-busy')) return;
+            btn.setAttribute('aria-busy', 'true');
+            btn.style.pointerEvents = 'none';
+            wrap.style.display = 'block';
+            status.style.display = 'block';
+            bar.style.width = '0';
+            total = 0;
+            for (var j = 0; j < segCount; j++) segLoaded[j] = 0;
+            meter = speedMeter();
+            paint(false);
+
+            var next = 1;
+            var failed = false;
+            var fellBack = false;
+            var counted = false;
+            var firstReady;
+            var startGate = new Promise(function (resolve) { firstReady = resolve; });
+            function onFirstHeaders() { counted = true; firstReady(); }
+            function doFallback() {
+              if (fellBack) return;
+              fellBack = true;
+              // 首段已计数后不再自动转原生，避免同一文件被记两次（有次数限制时会直接 403）
+              if (counted) {
+                reset();
+                status.textContent = '并行下载中断，请点击重试';
+                return;
+              }
+              fallback('并行下载失败，已切换为原生下载');
+            }
+            function runWorker() {
+              if (failed || next >= segCount) return Promise.resolve();
+              var idx = next++;
+              return loadSegment(idx, null).then(function (buf) {
+                segs[idx] = buf;
+                return runWorker();
+              }, function (err) {
+                failed = true;
+                throw err;
+              });
+            }
+
+            var first = loadSegment(0, onFirstHeaders).then(function (buf) {
+              segs[0] = buf;
+              onFirstHeaders();
+              return buf;
+            }, function (err) {
+              failed = true;
+              firstReady();
+              throw err;
+            });
+
+            var rest = startGate.then(function () {
+              if (failed) return [];
+              var list = [];
+              for (var w = 0; w < CONCURRENCY; w++) list.push(runWorker());
+              return Promise.all(list);
+            });
+
+            Promise.all([first, rest]).then(function () {
+              paint(true, '下载完成 · ' + fmtBytes(SIZE));
+              var blob = new Blob(segs, TYPE ? { type: TYPE } : undefined);
+              var url = URL.createObjectURL(blob);
+              var a = document.createElement('a');
+              a.href = url;
+              a.download = NAME;
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+              reset();
+            }).catch(function () { doFallback(); });
+          });
+        })();
+        </script>`;
   return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl);
 }
 

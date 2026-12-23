@@ -8,13 +8,12 @@ import type { Env } from '../types';
 import { getConfig } from '../config';
 import { getFileByCode } from '../db';
 import { assertUploadAllowed } from '../auth';
-import { buildDownloadResponse, readThumb, resolveShare, saveThumb } from '../files';
+import { readThumb, resolveShare, saveThumb } from '../files';
 import { allocateCodeRun, chunkAbort, chunkComplete, chunkInit, chunkPut, chunkStatus, uploadFile, uploadText } from '../upload';
 import { enforceRateFor } from '../rate';
-import { MESSAGES, getClientIp, isValidCode, toInt } from '../utils';
+import { getClientIp, isValidCode, toInt } from '../utils';
 import { generateQRCodeGIF } from '../qr';
 import { cached } from '../cache';
-import { errorPage } from '../templates/pages';
 import { html, json, baseUrlOf, codeOf, isHead, pathParam, type Ctx } from '../respond';
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
@@ -66,31 +65,6 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
       if (lookup.status === 'maxExceeded') return c.text('Max downloads exceeded', 403);
       if (lookup.status === 'rangeNotSatisfiable') return c.text('Range Not Satisfiable', 416);
       return c.text(await lookup.obj.text());
-    }),
-  );
-
-  app.get(
-    '/api/download/:code',
-    html(async (c) => {
-      const lookup = await resolveShare(c.env, codeOf(c), {
-        count: true,
-        isHead: isHead(c),
-        clientIp: getClientIp(c.req.raw.headers),
-        rangeHeader: c.req.header('range'),
-        ifRange: c.req.header('if-range'),
-      });
-      if (lookup.status === 'rangeNotSatisfiable') {
-        return new Response(null, {
-          status: 416,
-          headers: { 'Content-Range': `bytes */${lookup.file.size}`, 'Accept-Ranges': 'bytes' },
-        });
-      }
-      if (lookup.status === 'notFound' || lookup.status === 'maxExceeded') {
-        const { wallpaperUrl } = await getConfig(c.env);
-        if (lookup.status === 'notFound') return c.html(errorPage(MESSAGES.notFound, '该文件可能已被清理', wallpaperUrl), 404);
-        return c.html(errorPage(MESSAGES.maxExceeded, '该文件的下载次数已用完', wallpaperUrl), 403);
-      }
-      return buildDownloadResponse(lookup.file, lookup.obj, isHead(c), lookup.range);
     }),
   );
 

@@ -20,12 +20,10 @@ import {
   insertChunkTask,
   insertFile,
   isCodeReserved,
-  isCodeTaken,
   listChunkParts,
   releaseCode,
   saveChunkPart,
   takeStaleChunkTasks,
-  touchChunkTask,
 } from './db';
 import {
   abortMultipartSession,
@@ -113,7 +111,7 @@ export async function allocateCodeRun(env: Env, count: number): Promise<string[]
     const claimed: string[] = [];
     let ok = true;
     for (const code of codes) {
-      if ((await isCodeTaken(env.DB, code)) || !(await claimCode(env.DB, code))) {
+      if (!(await claimCode(env.DB, code))) {
         ok = false;
         break;
       }
@@ -134,7 +132,7 @@ async function adoptCode(rawCode: string, env: Env): Promise<string> {
 
 /**
  * 原子抢占取件码：rawCode 为空时自动生成（最多 20 次）。
- * isCodeTaken 预检双表快速失败；claimCode（INSERT OR IGNORE + changes）为原子门闩，
+ * claimCode 单条语句同时排除占用表与未过期文件，changes 即并发门闩；
  * 并发同码仅一个请求成功，失败方不再写 R2/D1。
  */
 async function allocateCode(rawCode: string, env: Env): Promise<string> {
@@ -142,10 +140,6 @@ async function allocateCode(rawCode: string, env: Env): Promise<string> {
 
   for (let i = 0; i < 20; i++) {
     const code = rawCode || generateCode();
-    if (await isCodeTaken(env.DB, code)) {
-      if (rawCode) break;
-      continue;
-    }
     if (await claimCode(env.DB, code)) return code;
     if (rawCode) break;
   }
@@ -170,8 +164,10 @@ export async function uploadFile(c: Ctx, env: Env): Promise<UploadResult> {
   if (!knownLength) throw new HttpError(411, '上传必须带 Content-Length（分块传输请改走分片接口）');
   if (declared > config.maxSize) throw tooLarge(config.maxSize);
 
-  await assertTurnstile(c, env, config.turnstileEnabled);
-  await assertStorageQuota(env, config, declared);
+  await Promise.all([
+    assertTurnstile(c, env, config.turnstileEnabled),
+    assertStorageQuota(env, config, declared),
+  ]);
 
   const requested = (query.code ?? '').trim();
   const code = query.reserved === '1' ? await adoptCode(requested, env) : await allocateCode(requested, env);
@@ -209,8 +205,10 @@ export async function uploadText(c: Ctx, env: Env): Promise<TextResult> {
   if (size > MAX_TEXT_BYTES) throw new HttpError(400, `文本过长，最大支持 ${Math.floor(MAX_TEXT_BYTES / 1024)}KB`);
 
   const formToken = typeof body['cf-turnstile-response'] === 'string' ? body['cf-turnstile-response'] : undefined;
-  await assertTurnstile(c, env, config.turnstileEnabled, formToken);
-  await assertStorageQuota(env, config, size);
+  await Promise.all([
+    assertTurnstile(c, env, config.turnstileEnabled, formToken),
+    assertStorageQuota(env, config, size),
+  ]);
 
   const expire = resolveExpire(readExpireInput(body), config);
   const code = await allocateCode(typeof body['code'] === 'string' ? body['code'].trim() : '', env);
@@ -251,8 +249,10 @@ export async function chunkInit(c: Ctx, env: Env): Promise<ChunkInitResult> {
   const totalChunks = Math.ceil(size / CHUNK_SIZE);
   if (Number(body.total_chunks) !== totalChunks) throw new HttpError(422, `分片数量应为 ${totalChunks}`);
 
-  await assertTurnstile(c, env, config.turnstileEnabled);
-  await assertStorageQuota(env, config, size);
+  await Promise.all([
+    assertTurnstile(c, env, config.turnstileEnabled),
+    assertStorageQuota(env, config, size),
+  ]);
 
   const expire = resolveExpire(readExpireInput(body), config);
   const requested = typeof body.code === 'string' ? body.code.trim() : '';
@@ -314,7 +314,7 @@ export async function chunkPut(c: Ctx, env: Env): Promise<{ ok: true; index: num
     throw new HttpError(422, MESSAGES.chunkIndexInvalid);
   }
 
-  // 已知长度时直接流式交给 R2，避免把整片（最多 30MB）读进 isolate 内存
+  // 已知长度时直接流式交给 R2，避免把整片（最多 8MB）读进 isolate 内存
   const rawLength = c.req.header('content-length');
   const declared = rawLength !== undefined && /^\d+$/.test(rawLength) ? Number(rawLength) : null;
   let data: ReadableStream | ArrayBuffer;
@@ -339,8 +339,8 @@ export async function chunkPut(c: Ctx, env: Env): Promise<{ ok: true; index: num
 
   // 同片重传覆盖 etag：R2 只保留最后一次 uploadPart 的结果
   const etag = await uploadMultipartPart(env.FILE_STORE, fileKey(task.code), r2UploadId, index + 1, data);
+  // etag 落库与刷活合并为一次 D1 batch
   await saveChunkPart(env.DB, task.uploadId, index, etag);
-  await touchChunkTask(env.DB, task.uploadId);
   return { ok: true, index };
 }
 
