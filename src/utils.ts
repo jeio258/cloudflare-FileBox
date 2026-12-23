@@ -9,11 +9,8 @@
  * 选 8MiB：满足 R2 multipart 最小 5MiB，1GiB 上限下最多 128 片，远小于 R2 10000 片上限。
  */
 export const CHUNK_SIZE = 8 * 1024 * 1024;
-/**
- * 分片阈值：超过该体积改走分片；低于 Workers 100MB 单请求上限，
- * 弱网下单片失败重传代价小。
- */
-export const CHUNK_THRESHOLD = 25 * 1024 * 1024;
+/** 分片阈值：与单片大小一致，超过即走多连接分片，弱网下单连接不再拖住中等文件 */
+export const CHUNK_THRESHOLD = 8 * 1024 * 1024;
 export const DEFAULT_MAX_SIZE = 300 * 1024 * 1024;
 export const DEFAULT_EXPIRE_DAYS = 7;
 export const MAX_TEXT_BYTES = 512 * 1024;

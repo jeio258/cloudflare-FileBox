@@ -5,10 +5,7 @@
 
 import type { Env } from './types';
 import { HttpError, MESSAGES, getClientIp } from './utils';
-import { isAdminAuthed } from './auth';
-import type { Context } from 'hono';
-
-type Ctx = Context<{ Bindings: Env }>;
+import { isAdminAuthedRequest } from './auth';
 
 export const turnstileSiteKey = (env: Env): string => env.TURNSTILE_SITE_KEY?.trim() ?? '';
 
@@ -17,21 +14,21 @@ export const turnstileConfigured = (env: Env): boolean =>
 
 /** 校验令牌：管理员免校验；未配置凭证时放行（避免误开关导致全站不能传） */
 export async function assertTurnstile(
-  c: Ctx,
   env: Env,
   enabled: boolean,
+  request: Request,
   formToken?: string,
 ): Promise<void> {
   if (!enabled || !turnstileConfigured(env)) return;
-  if (await isAdminAuthed(c, env)) return;
+  if (await isAdminAuthedRequest(env, request)) return;
 
-  const token = (formToken ?? c.req.header('X-Turnstile-Token') ?? '').trim();
+  const token = (formToken ?? request.headers.get('x-turnstile-token') ?? '').trim();
   if (!token) throw new HttpError(403, MESSAGES.turnstileRequired);
 
   const form = new FormData();
   form.append('secret', env.TURNSTILE_SECRET!.trim());
   form.append('response', token);
-  const ip = getClientIp(c.req.raw.headers);
+  const ip = getClientIp(request.headers);
   if (ip) form.append('remoteip', ip);
 
   const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {

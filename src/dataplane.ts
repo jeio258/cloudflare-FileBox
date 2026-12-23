@@ -1,12 +1,13 @@
 /**
- * 下载数据面：直接从入口分流，不进入 Hono 路由与全局中间件。
- * 与 Hono 路径保持同一套语义（Range / 计数 / 错误页 / 安全头），但字节流不再经过框架层。
+ * 传输数据面：下载与上传直接从入口分流，不进入 Hono 路由与全局中间件。
+ * 与 Hono 路径保持同一套语义（Range / 计数 / 错误页 / 安全头 / 错误 JSON），字节流不经过框架层。
  */
 
 import type { Env } from './types';
 import { ensureSchema } from './db';
 import { getConfig } from './config';
 import { buildDownloadResponse, resolveShare } from './files';
+import { chunkPut, uploadFile } from './upload';
 import { MESSAGES, getClientIp, publicMessage, statusOf } from './utils';
 import { CSP } from './respond';
 import { errorPage } from './templates/pages';
@@ -37,6 +38,20 @@ function htmlResponse(html: string, status: number): Response {
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
+function jsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
+/** 惰性建表不阻断请求：后续查询会暴露具体错误 */
+async function schemaReady(env: Env): Promise<void> {
+  await ensureSchema(env.DB).catch((e) => {
+    console.error(JSON.stringify({ event: 'schema_ensure_failed', error: String(e) }));
+  });
+}
+
 /** 匹配 /api/download/:code（单段路径）；不匹配返回 null 交给 Hono */
 export function matchDownloadCode(url: URL): string | null {
   const prefix = '/api/download/';
@@ -50,6 +65,54 @@ export function matchDownloadCode(url: URL): string | null {
   }
 }
 
+/** 匹配 PUT /api/upload/chunk/:upload_id/:index；不匹配返回 null 交给 Hono */
+export function matchChunkPut(url: URL): { uploadId: string; index: number } | null {
+  const prefix = '/api/upload/chunk/';
+  if (!url.pathname.startsWith(prefix)) return null;
+  const rest = url.pathname.slice(prefix.length);
+  const segs = rest.split('/');
+  if (segs.length !== 2 || !segs[0] || !/^\d+$/.test(segs[1])) return null;
+  let uploadId = segs[0];
+  try {
+    uploadId = decodeURIComponent(uploadId);
+  } catch {
+    // 保留原值，后续按未找到处理
+  }
+  return { uploadId, index: Number(segs[1]) };
+}
+
+/** 上传数据面：POST /api/upload（普通上传） */
+export async function handleUploadDataPlane(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+): Promise<Response> {
+  try {
+    await schemaReady(env);
+    return withBaseline(jsonResponse(await uploadFile(env, request)));
+  } catch (e) {
+    const status = statusOf(e, 500);
+    return withBaseline(jsonResponse({ error: publicMessage(e, MESSAGES.internal) }, status));
+  }
+}
+
+/** 上传数据面：PUT /api/upload/chunk/:upload_id/:index（单分片） */
+export async function handleChunkPutDataPlane(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  uploadId: string,
+  index: number,
+): Promise<Response> {
+  try {
+    await schemaReady(env);
+    return withBaseline(jsonResponse(await chunkPut(env, request, uploadId, index)));
+  } catch (e) {
+    const status = statusOf(e, 500);
+    return withBaseline(jsonResponse({ error: publicMessage(e, MESSAGES.internal) }, status));
+  }
+}
+
 export async function handleDownloadDataPlane(
   request: Request,
   env: Env,
@@ -59,10 +122,7 @@ export async function handleDownloadDataPlane(
   const isHead = request.method === 'HEAD';
 
   try {
-    // 惰性建表不阻断请求：后续查询会暴露具体错误
-    await ensureSchema(env.DB).catch((e) => {
-      console.error(JSON.stringify({ event: 'schema_ensure_failed', error: String(e) }));
-    });
+    await schemaReady(env);
 
     const lookup = await resolveShare(env, code, {
       count: true,

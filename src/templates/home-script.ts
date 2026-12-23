@@ -7,7 +7,7 @@ import { TRANSFER_JS } from './transfer';
 const HOME_SCRIPT = `
     ${TRANSFER_JS}
     var CFG = window.__fcb || {};
-    var CHUNK_THRESHOLD = CFG.chunkThreshold || 26214400;
+    var CHUNK_THRESHOLD = CFG.chunkThreshold || 8388608;
     var CHUNK_SIZE = CFG.chunkSize || 8388608;
     var MAX_TEXT_BYTES = CFG.maxTextBytes || 524288;
     var pendingFiles = [];

@@ -1,9 +1,8 @@
 /**
  * 写入域：普通上传、文本分享、分片上传（init/put/status/complete/abort）与超时回收。
- * 三类上传共用：配置 → 门控 → 限流 → 取件码原子抢占 → 失败回滚。
+ * 参数统一为原生 Request，Hono 路由与入口数据面共用同一实现；字节流不依赖框架层。
  */
 
-import type { Context } from 'hono';
 import type { ChunkTask, Env, RuntimeConfig } from './types';
 import { getConfig } from './config';
 import { readExpireInput, resolveExpire } from './expire';
@@ -40,6 +39,7 @@ import {
 import {
   CHUNK_SIZE,
   CHUNK_STALE_MS,
+  CHUNK_THRESHOLD,
   HttpError,
   MAX_TEXT_BYTES,
   MESSAGES,
@@ -55,8 +55,6 @@ import {
   tooLarge,
 } from './utils';
 import { enforceRate } from './rate';
-
-type Ctx = Context<{ Bindings: Env }>;
 
 export interface UploadResult {
   code: string;
@@ -79,12 +77,14 @@ export interface ChunkInitResult {
 
 // ===================== 共用步骤 =====================
 
-/** 上传入口共用前置：取配置 → 游客门控 → 限流 */
-async function prepareUpload(c: Ctx, env: Env): Promise<RuntimeConfig> {
-  const config = await getConfig(env);
-  await assertUploadAllowed(c, config);
+const queryOf = (request: Request): Record<string, string> =>
+  Object.fromEntries(new URL(request.url).searchParams);
 
-  await enforceRate(env.DB, 'upload', getClientIp(c.req.raw.headers) || 'unknown');
+/** 上传入口共用前置：取配置 → 游客门控 → 限流 */
+async function prepareUpload(env: Env, request: Request): Promise<RuntimeConfig> {
+  const config = await getConfig(env);
+  await assertUploadAllowed(env, config, request);
+  await enforceRate(env.DB, 'upload', getClientIp(request.headers) || 'unknown');
   return config;
 }
 
@@ -148,41 +148,65 @@ async function allocateCode(rawCode: string, env: Env): Promise<string> {
 
 // ===================== 普通上传 =====================
 
-export async function uploadFile(c: Ctx, env: Env): Promise<UploadResult> {
-  const config = await prepareUpload(c, env);
-
-  const query = c.req.query();
-  const expire = resolveExpire(readExpireInput(query), config);
-  const filename = sanitizeFilename(c.req.header('X-Filename'));
-  const mimeType = c.req.header('Content-Type') || 'application/octet-stream';
-
-  // 零拷贝：请求体直接交给 R2，字节不在 JS 里搬运（避免 Free 计划 CPU 超限）。
-  // 因此要求已知长度；缺失时 411 并提示改走分片，绝不退化成整读内存。
-  const contentLength = c.req.header('Content-Length');
+export async function uploadFile(env: Env, request: Request): Promise<UploadResult> {
+  // Content-Length 是限流与内存保护前提：同步校验，不合法请求直接拒绝、不读体
+  const contentLength = request.headers.get('content-length');
   const declared = Number(contentLength);
-  const knownLength = contentLength !== undefined && Number.isInteger(declared) && declared >= 0;
+  const knownLength = contentLength !== null && Number.isInteger(declared) && declared >= 0;
   if (!knownLength) throw new HttpError(411, '上传必须带 Content-Length（分块传输请改走分片接口）');
+
+  const query = queryOf(request);
+  const filename = sanitizeFilename(request.headers.get('x-filename') ?? undefined);
+  const mimeType = request.headers.get('content-type') || 'application/octet-stream';
+  const clientIp = getClientIp(request.headers);
+
+  // 请求体立即开始读取，与配置/限流/人机校验/配额/取件码并行：
+  // 客户端上行不必等控制面的一串 D1 往返才开始流动。
+  // ≤分片阈值的小请求在内存缓冲（≤8MB，内存可控）；更大的单请求保持流式直写 R2。
+  const buffered = declared <= CHUNK_THRESHOLD;
+  const bodyPromise: Promise<ArrayBuffer> | null = buffered ? request.arrayBuffer() : null;
+  if (bodyPromise) bodyPromise.catch(() => {});
+
+  const config = await getConfig(env);
   if (declared > config.maxSize) throw tooLarge(config.maxSize);
 
-  await Promise.all([
-    assertTurnstile(c, env, config.turnstileEnabled),
-    assertStorageQuota(env, config, declared),
-  ]);
+  const requested = (query['code'] ?? '').trim();
+  const codePromise = query['reserved'] === '1' ? adoptCode(requested, env) : allocateCode(requested, env);
+  codePromise.catch(() => {});
 
-  const requested = (query.code ?? '').trim();
-  const code = query.reserved === '1' ? await adoptCode(requested, env) : await allocateCode(requested, env);
+  let code: string;
+  try {
+    const [, , , , claimed] = await Promise.all([
+      assertUploadAllowed(env, config, request),
+      enforceRate(env.DB, 'upload', clientIp || 'unknown'),
+      assertTurnstile(env, config.turnstileEnabled, request),
+      assertStorageQuota(env, config, declared),
+      codePromise,
+    ]);
+    code = claimed;
+  } catch (e) {
+    // 其它控制面检查失败时，并行抢到的取件码必须释放，避免占码泄漏
+    await codePromise.then((c) => releaseCode(env.DB, c)).catch(() => {});
+    throw e;
+  }
+
+  const expire = resolveExpire(readExpireInput(query), config);
   const key = fileKey(code);
-  const clientIp = getClientIp(c.req.raw.headers);
+  const meta = { httpMetadata: { contentType: mimeType }, customMetadata: { filename } };
 
   try {
-    const obj = await env.FILE_STORE.put(key, c.req.raw.body, {
-      httpMetadata: { contentType: mimeType },
-      customMetadata: { filename },
-    });
+    const obj = buffered
+      ? await env.FILE_STORE.put(key, await bodyPromise!, meta)
+      : await env.FILE_STORE.put(key, request.body!, meta);
     if (!obj) throw new Error('R2 put failed');
     await insertFile(env.DB, {
-      code, filename, size: obj.size, mimeType,
-      expireAt: expire.expireAt, maxDownloads: expire.maxDownloads, clientIp,
+      code,
+      filename,
+      size: obj.size,
+      mimeType,
+      expireAt: expire.expireAt,
+      maxDownloads: expire.maxDownloads,
+      clientIp,
     });
     return { code, filename, size: obj.size };
   } catch (e) {
@@ -194,26 +218,37 @@ export async function uploadFile(c: Ctx, env: Env): Promise<UploadResult> {
 
 // ===================== 文本分享 =====================
 
-export async function uploadText(c: Ctx, env: Env): Promise<TextResult> {
-  const config = await prepareUpload(c, env);
+export async function uploadText(env: Env, request: Request): Promise<TextResult> {
+  // 表单体立即解析，与前置校验并行
+  const formPromise = request.formData();
+  formPromise.catch(() => {});
+  const config = await prepareUpload(env, request);
+  const form = await formPromise;
 
-  const body = await c.req.parseBody();
-  const text = typeof body['text'] === 'string' ? body['text'] : '';
+  const textField = form.get('text');
+  const text = typeof textField === 'string' ? textField : '';
   if (!text.trim()) throw new HttpError(422, '文本内容不能为空');
 
   const size = new TextEncoder().encode(text).length;
   if (size > MAX_TEXT_BYTES) throw new HttpError(400, `文本过长，最大支持 ${Math.floor(MAX_TEXT_BYTES / 1024)}KB`);
 
-  const formToken = typeof body['cf-turnstile-response'] === 'string' ? body['cf-turnstile-response'] : undefined;
+  const tokenField = form.get('cf-turnstile-response');
+  const formToken = typeof tokenField === 'string' ? tokenField : undefined;
+  const fields: Record<string, unknown> = {};
+  form.forEach((value, key) => {
+    if (typeof value === 'string') fields[key] = value;
+  });
+
   await Promise.all([
-    assertTurnstile(c, env, config.turnstileEnabled, formToken),
+    assertTurnstile(env, config.turnstileEnabled, request, formToken),
     assertStorageQuota(env, config, size),
   ]);
 
-  const expire = resolveExpire(readExpireInput(body), config);
-  const code = await allocateCode(typeof body['code'] === 'string' ? body['code'].trim() : '', env);
+  const expire = resolveExpire(readExpireInput(fields), config);
+  const codeField = form.get('code');
+  const code = await allocateCode(typeof codeField === 'string' ? codeField.trim() : '', env);
   const title = summarize(text);
-  const clientIp = getClientIp(c.req.raw.headers);
+  const clientIp = getClientIp(request.headers);
 
   try {
     await putObject(env.FILE_STORE, fileKey(code), text, { contentType: 'text/plain', filename: title });
@@ -236,10 +271,10 @@ export async function uploadText(c: Ctx, env: Env): Promise<TextResult> {
 
 // ===================== 分片上传 =====================
 
-export async function chunkInit(c: Ctx, env: Env): Promise<ChunkInitResult> {
-  const config = await prepareUpload(c, env);
-
-  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+export async function chunkInit(env: Env, request: Request): Promise<ChunkInitResult> {
+  const bodyPromise = request.json().catch(() => null) as Promise<Record<string, unknown> | null>;
+  const config = await prepareUpload(env, request);
+  const body = await bodyPromise;
   if (!body) throw new HttpError(422, MESSAGES.bodyRequired);
 
   const size = Number(body.size);
@@ -250,7 +285,7 @@ export async function chunkInit(c: Ctx, env: Env): Promise<ChunkInitResult> {
   if (Number(body.total_chunks) !== totalChunks) throw new HttpError(422, `分片数量应为 ${totalChunks}`);
 
   await Promise.all([
-    assertTurnstile(c, env, config.turnstileEnabled),
+    assertTurnstile(env, config.turnstileEnabled, request),
     assertStorageQuota(env, config, size),
   ]);
 
@@ -267,7 +302,7 @@ export async function chunkInit(c: Ctx, env: Env): Promise<ChunkInitResult> {
     mimeType: typeof body.mime_type === 'string' && body.mime_type ? body.mime_type : 'application/octet-stream',
     expireAt: expire.expireAt,
     maxDownloads: expire.maxDownloads,
-    clientIp: getClientIp(c.req.raw.headers),
+    clientIp: getClientIp(request.headers),
     createdAt: now,
     updatedAt: now,
     r2UploadId: null,
@@ -304,51 +339,83 @@ async function requireSession(env: Env, uploadId: string): Promise<{ task: Chunk
   return { task, r2UploadId: task.r2UploadId };
 }
 
-const uploadIdOf = (c: Ctx) => (c.req.param('upload_id') ?? '').trim();
+/** 读取未知长度分片：逐块读并严密限长，超限立即取消 */
+async function readCapped(request: Request, max: number): Promise<Uint8Array> {
+  const body = request.body;
+  if (!body) return new Uint8Array(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value || value.byteLength === 0) continue;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      throw new HttpError(413, MESSAGES.chunkTooLarge);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
 
-export async function chunkPut(c: Ctx, env: Env): Promise<{ ok: true; index: number; }> {
-  const { task, r2UploadId } = await requireSession(env, uploadIdOf(c));
-  const index = Number(c.req.param('index'));
+/** 读分片体：已知长度走运行时原生读取，未知长度走带限长的逐块读 */
+function readChunkBody(request: Request): Promise<Uint8Array> {
+  const rawLength = request.headers.get('content-length');
+  if (rawLength !== null && /^\d+$/.test(rawLength)) {
+    return request.arrayBuffer().then((buf) => {
+      if (buf.byteLength === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
+      if (buf.byteLength > CHUNK_SIZE) throw new HttpError(413, MESSAGES.chunkTooLarge);
+      return new Uint8Array(buf);
+    });
+  }
+  return readCapped(request, CHUNK_SIZE);
+}
 
+export async function chunkPut(
+  env: Env,
+  request: Request,
+  uploadId: string,
+  index: number,
+): Promise<{ ok: true; index: number }> {
+  // 长度预检在实际读体之前，拒绝超大/空分片
+  const rawLength = request.headers.get('content-length');
+  if (rawLength !== null && /^\d+$/.test(rawLength)) {
+    const declared = Number(rawLength);
+    if (declared === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
+    if (declared > CHUNK_SIZE) throw new HttpError(413, MESSAGES.chunkTooLarge);
+  }
+
+  // 请求体立即开始读取，与 D1 会话查询并行；客户端上行不再等 D1 往返
+  const bodyPromise = readChunkBody(request);
+  bodyPromise.catch(() => {});
+
+  const { task, r2UploadId } = await requireSession(env, uploadId);
   if (!Number.isInteger(index) || index < 0 || index >= task.totalChunks) {
     throw new HttpError(422, MESSAGES.chunkIndexInvalid);
   }
 
-  // 已知长度时直接流式交给 R2，避免把整片（最多 8MB）读进 isolate 内存
-  const rawLength = c.req.header('content-length');
-  const declared = rawLength !== undefined && /^\d+$/.test(rawLength) ? Number(rawLength) : null;
-  let data: ReadableStream | ArrayBuffer;
-  if (declared !== null && Number.isSafeInteger(declared)) {
-    if (declared === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
-    if (declared > CHUNK_SIZE) throw new HttpError(413, MESSAGES.chunkTooLarge);
-    const body = c.req.raw.body;
-    if (body) data = body;
-    else {
-      const buf = await c.req.arrayBuffer();
-      if (buf.byteLength === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
-      if (buf.byteLength > CHUNK_SIZE) throw new HttpError(413, MESSAGES.chunkTooLarge);
-      data = buf;
-    }
-  } else {
-    // 未知长度客户端退回整片读取
-    const buf = await c.req.arrayBuffer();
-    if (buf.byteLength === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
-    if (buf.byteLength > CHUNK_SIZE) throw new HttpError(413, MESSAGES.chunkTooLarge);
-    data = buf;
-  }
-
+  const data = await bodyPromise;
+  if (data.byteLength === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
   // 同片重传覆盖 etag：R2 只保留最后一次 uploadPart 的结果
   const etag = await uploadMultipartPart(env.FILE_STORE, fileKey(task.code), r2UploadId, index + 1, data);
-  // etag 落库与刷活合并为一次 D1 batch
+  // etag 落库与任务刷活合并为一次 D1 batch
   await saveChunkPart(env.DB, task.uploadId, index, etag);
   return { ok: true, index };
 }
 
 export async function chunkStatus(
-  c: Ctx,
   env: Env,
-): Promise<{ uploadId: string; code: string; totalChunks: number; received: number[]; }> {
-  const { task } = await requireSession(env, uploadIdOf(c));
+  uploadId: string,
+): Promise<{ uploadId: string; code: string; totalChunks: number; received: number[] }> {
+  const { task } = await requireSession(env, uploadId);
   const parts = await listChunkParts(env.DB, task.uploadId);
   return {
     uploadId: task.uploadId,
@@ -358,8 +425,8 @@ export async function chunkStatus(
   };
 }
 
-export async function chunkComplete(c: Ctx, env: Env): Promise<UploadResult> {
-  const { task, r2UploadId } = await requireSession(env, uploadIdOf(c));
+export async function chunkComplete(env: Env, uploadId: string): Promise<UploadResult> {
+  const { task, r2UploadId } = await requireSession(env, uploadId);
   const key = fileKey(task.code);
 
   const etags = new Map((await listChunkParts(env.DB, task.uploadId)).map((p) => [p.partIndex, p.etag]));
@@ -404,8 +471,8 @@ export async function chunkComplete(c: Ctx, env: Env): Promise<UploadResult> {
   }
 }
 
-export async function chunkAbort(c: Ctx, env: Env): Promise<{ ok: true; }> {
-  const task = await getChunkTask(env.DB, uploadIdOf(c));
+export async function chunkAbort(env: Env, uploadId: string): Promise<{ ok: true }> {
+  const task = await getChunkTask(env.DB, uploadId);
   if (task) {
     await purgeChunkArtifacts(env, task);
     await releaseCodeIfUnused(env, task.code);

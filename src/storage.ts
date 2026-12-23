@@ -58,7 +58,7 @@ export async function uploadMultipartPart(
   key: string,
   uploadId: string,
   partNumber: number,
-  data: ReadableStream | ArrayBuffer,
+  data: ReadableStream | ArrayBuffer | ArrayBufferView,
 ): Promise<string> {
   const part = await bucket.resumeMultipartUpload(key, uploadId).uploadPart(partNumber, data);
   return part.etag;

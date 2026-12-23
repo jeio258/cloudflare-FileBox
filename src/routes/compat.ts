@@ -47,14 +47,14 @@ api.post('/admin/login', async (c) => {
 register(
   'post',
   '/share/text',
-  compat(async (c) => compatOk(c, { code: (await uploadText(c, c.env)).code })),
+  compat(async (c) => compatOk(c, { code: (await uploadText(c.env, c.req.raw)).code })),
 );
 
 register(
   'post',
   '/share/file',
   compat(async (c) => {
-    const result = await uploadFile(c, c.env);
+    const result = await uploadFile(c.env, c.req.raw);
     return compatOk(c, { code: result.code, name: result.filename });
   }),
 );

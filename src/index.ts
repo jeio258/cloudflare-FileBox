@@ -17,7 +17,13 @@ import { registerApiRoutes } from './routes/api';
 import { registerAdminRoutes } from './routes/admin';
 import compatApi from './routes/compat';
 import { CSP } from './respond';
-import { handleDownloadDataPlane, matchDownloadCode } from './dataplane';
+import {
+  handleChunkPutDataPlane,
+  handleDownloadDataPlane,
+  handleUploadDataPlane,
+  matchChunkPut,
+  matchDownloadCode,
+} from './dataplane';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -76,12 +82,19 @@ app.all('*', async (c) => {
 // ===================== 入口 =====================
 
 export default {
-  /** 入口：下载数据面直接从入口分流（不进 Hono 路由与全局中间件）；其余交给 Hono */
+  /** 入口：传输数据面（下载 / 普通上传 / 分片 PUT）直接从入口分流，不进 Hono 路由与全局中间件；其余交给 Hono */
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
     if (request.method === 'GET' || request.method === 'HEAD') {
-      const url = new URL(request.url);
       const code = matchDownloadCode(url);
       if (code !== null) return handleDownloadDataPlane(request, env, ctx, code);
+    }
+    if (request.method === 'POST' && url.pathname === '/api/upload') {
+      return handleUploadDataPlane(request, env, ctx);
+    }
+    if (request.method === 'PUT') {
+      const chunk = matchChunkPut(url);
+      if (chunk) return handleChunkPutDataPlane(request, env, ctx, chunk.uploadId, chunk.index);
     }
     return app.fetch(request, env, ctx);
   },

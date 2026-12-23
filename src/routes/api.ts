@@ -9,7 +9,7 @@ import { getConfig } from '../config';
 import { getFileByCode } from '../db';
 import { assertUploadAllowed } from '../auth';
 import { readThumb, resolveShare, saveThumb } from '../files';
-import { allocateCodeRun, chunkAbort, chunkComplete, chunkInit, chunkPut, chunkStatus, uploadFile, uploadText } from '../upload';
+import { allocateCodeRun, chunkAbort, chunkComplete, chunkInit, chunkStatus, uploadText } from '../upload';
 import { enforceRateFor } from '../rate';
 import { getClientIp, isValidCode, toInt } from '../utils';
 import { generateQRCodeGIF } from '../qr';
@@ -19,38 +19,40 @@ import { html, json, baseUrlOf, codeOf, isHead, pathParam, type Ctx } from '../r
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 
 export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
-  app.post(
-    '/api/upload',
-    json(async (c) => c.json(await uploadFile(c, c.env))),
-  );
+  // 上传数据面（POST /api/upload、PUT /api/upload/chunk/:upload_id/:index）在入口分流，此处不再注册
 
   // 文本上传：成功后 303 到取件页（PRG，避免刷新重复提交）
   app.post(
     '/api/upload/text',
     html(async (c) => {
-      const result = await uploadText(c, c.env);
+      const result = await uploadText(c.env, c.req.raw);
       return c.redirect(`/r/${result.code}`, 303);
     }),
   );
 
-  // 分片接口对外字段保持 snake_case（线上已使用的契约），内部模型为 camelCase
+  // 分片控制面：对外字段保持 snake_case（线上已使用的契约），内部模型为 camelCase
   app.post(
     '/api/upload/chunk/init',
     json(async (c) => {
-      const r = await chunkInit(c, c.env);
+      const r = await chunkInit(c.env, c.req.raw);
       return c.json({ upload_id: r.uploadId, code: r.code, chunk_size: r.chunkSize, total_chunks: r.totalChunks });
     }),
   );
-  app.put('/api/upload/chunk/:upload_id/:index', json(async (c) => c.json(await chunkPut(c, c.env))));
   app.get(
     '/api/upload/chunk/status/:upload_id',
     json(async (c) => {
-      const r = await chunkStatus(c, c.env);
+      const r = await chunkStatus(c.env, pathParam(c, 'upload_id'));
       return c.json({ upload_id: r.uploadId, code: r.code, total_chunks: r.totalChunks, received: r.received });
     }),
   );
-  app.post('/api/upload/chunk/complete/:upload_id', json(async (c) => c.json(await chunkComplete(c, c.env))));
-  app.post('/api/upload/chunk/abort/:upload_id', json(async (c) => c.json(await chunkAbort(c, c.env))));
+  app.post(
+    '/api/upload/chunk/complete/:upload_id',
+    json(async (c) => c.json(await chunkComplete(c.env, pathParam(c, 'upload_id')))),
+  );
+  app.post(
+    '/api/upload/chunk/abort/:upload_id',
+    json(async (c) => c.json(await chunkAbort(c.env, pathParam(c, 'upload_id')))),
+  );
 
   app.get(
     '/api/text/:code',
@@ -104,7 +106,7 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get(
     '/api/codes/:count',
     json(async (c) => {
-      await assertUploadAllowed(c, await getConfig(c.env));
+      await assertUploadAllowed(c.env, await getConfig(c.env), c.req.raw);
       // 取件码只有 1 万个，批量接口用更紧的独立配额，避免被用来耗尽码空间
       await enforceRateFor(c, 'codes');
       return c.json({ codes: await allocateCodeRun(c.env, toInt(pathParam(c, 'count'), 0)) });

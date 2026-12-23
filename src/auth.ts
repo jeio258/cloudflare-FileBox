@@ -6,7 +6,7 @@
  */
 
 import type { Context } from 'hono';
-import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { deleteCookie, setCookie } from 'hono/cookie';
 import type { Env, RuntimeConfig } from './types';
 import {
   ADMIN_MIN_PASSWORD_LEN,
@@ -51,15 +51,37 @@ export async function isAdminPasswordConfigured(env: Env): Promise<boolean> {
   return (await resolvePasswordHash(env).catch(() => null)) !== null;
 }
 
-/** Cookie 或 Bearer token 是否有效 */
-export async function isAdminAuthed(c: Ctx, env: Env): Promise<boolean> {
-  const token = getCookie(c, ADMIN_TOKEN_KEY) ?? c.req.header('Authorization')?.replace('Bearer ', '');
+/** 从请求头取管理员 token（Cookie 优先，回退 Bearer） */
+function adminTokenFromRequest(request: Request): string {
+  const cookie = request.headers.get('cookie') ?? '';
+  for (const part of cookie.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    if (part.slice(0, eq).trim() !== ADMIN_TOKEN_KEY) continue;
+    const raw = part.slice(eq + 1).trim();
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
+}
+
+/** 仅凭 Request 判断管理员会话（数据面与 Hono 路由共用，行为一致） */
+export async function isAdminAuthedRequest(env: Env, request: Request): Promise<boolean> {
+  const token = adminTokenFromRequest(request);
   if (!token) return false;
   try {
     return timingSafeCompare(token, (await getState(env.DB, ADMIN_TOKEN_KEY)) ?? '');
   } catch {
     return false;
   }
+}
+
+/** Cookie 或 Bearer token 是否有效 */
+export async function isAdminAuthed(c: Ctx, env: Env): Promise<boolean> {
+  return isAdminAuthedRequest(env, c.req.raw);
 }
 
 export async function login(c: Ctx, env: Env, inputPassword: string): Promise<LoginResult> {
@@ -122,8 +144,8 @@ export async function changePassword(
 }
 
 /** 游客上传关闭时（open_upload=0）要求管理员身份 */
-export async function assertUploadAllowed(c: Ctx, config: RuntimeConfig): Promise<void> {
+export async function assertUploadAllowed(env: Env, config: RuntimeConfig, request: Request): Promise<void> {
   if (config.openUpload) return;
-  if (await isAdminAuthed(c, c.env)) return;
+  if (await isAdminAuthedRequest(env, request)) return;
   throw new HttpError(401, MESSAGES.uploadDisabled);
 }
