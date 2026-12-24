@@ -131,7 +131,8 @@ export async function login(c: Ctx, env: Env, inputPassword: string): Promise<Lo
   setCookie(c, ADMIN_TOKEN_KEY, token, {
     httpOnly: true,
     secure: true,
-    sameSite: 'Strict',
+    // Lax：POST 登录跳转与移动端内嵌浏览器/旧 WebView 兼容，同时阻止跨站 POST
+    sameSite: 'Lax',
     maxAge: ADMIN_TOKEN_MAX_AGE,
     path: '/',
   });

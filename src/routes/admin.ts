@@ -46,7 +46,7 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
   });
 
   app.post('/admin/settings', async (c) => {
-    if (!(await isAdminAuthed(c, c.env))) return c.redirect('/admin');
+    if (!(await isAdminAuthed(c, c.env))) return c.redirect('/admin', 303);
     const body = await c.req.parseBody();
     const mb = (v: unknown) => (typeof v === 'string' && v.trim() !== '' ? Math.round(Number(v) * 1024 * 1024) : undefined);
     const patch: Record<string, unknown> = {
@@ -64,39 +64,39 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
     await updateConfig(c.env, patch);
     // 首页被边缘缓存 30s，壁纸变动后立刻清掉，避免保存后仍看到旧背景
     await purgeEdge(c, ['/']).catch(() => {});
-    return c.redirect('/admin/settings?saved=1');
+    return c.redirect('/admin/settings?saved=1', 303);
   });
 
   app.post('/admin/login', async (c) => {
     const body = await c.req.parseBody();
     const result = await login(c, c.env, typeof body['password'] === 'string' ? body['password'] : '');
     return result.success
-      ? c.redirect('/admin')
+      ? c.redirect('/admin', 303)
       : c.html(adminLoginPage(result.error), result.status);
   });
 
   // 页面链接用 GET，API 客户端可用 POST
   app.on(['GET', 'POST'], '/admin/logout', async (c) => {
     await logout(c, c.env);
-    return c.redirect('/');
+    return c.redirect('/', 303);
   });
 
   app.post('/admin/delete/:id', async (c) => {
-    if (!(await isAdminAuthed(c, c.env))) return c.redirect('/admin');
+    if (!(await isAdminAuthed(c, c.env))) return c.redirect('/admin', 303);
 
     const id = Number(c.req.param('id'));
     if (Number.isInteger(id)) {
       const file = await getFileById(c.env.DB, id);
       if (file) await deleteStoredFile(c.env, file);
     }
-    return c.redirect('/admin');
+    return c.redirect('/admin', 303);
   });
 
   // 手动清理过期文件（与 Cron 的过期处理同一条路径）
   app.post('/admin/cleanup', async (c) => {
-    if (!(await isAdminAuthed(c, c.env))) return c.redirect('/admin');
+    if (!(await isAdminAuthed(c, c.env))) return c.redirect('/admin', 303);
     await purgeExpiredFiles(c.env);
-    return c.redirect('/admin');
+    return c.redirect('/admin', 303);
   });
 
   app.get(
