@@ -12,7 +12,8 @@ import {
   formatFileSize,
 } from '../utils';
 import { layout } from './layout';
-import { CODE_GROUPS_SCRIPT, HOME_JS } from './home-script';
+import { CODE_GROUPS_SCRIPT } from './home-script';
+import { HOME_JS_MIN } from './home-script.min';
 import { contentHash } from './hash';
 import { TRANSFER_JS } from './transfer';
 
@@ -20,7 +21,7 @@ import { TRANSFER_JS } from './transfer';
 const card = (inner: string) => `<div class="card">${inner}</div>`;
 
 /** 首页脚本内容哈希：模块加载时算一次，避免每次渲染重算大字符串 */
-const HOME_JS_HASH = contentHash(HOME_JS);
+const HOME_JS_HASH = contentHash(HOME_JS_MIN);
 
 /** 内联脚本里的字符串字面量：转义 `<` 防止内容提前闭合 script 标签 */
 const inlineJson = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c');
@@ -151,10 +152,11 @@ ${codeBoxes({ groupId: 'pickupBoxes', hiddenId: 'pickupCode', name: 'code', auto
     <div id="tab-file" class="tab-panel active">
       <form id="uploadForm" onsubmit="return handleUpload(event)">
         <div class="input-group">
-          <div class="dz" id="dropZone" tabindex="0" role="button" aria-label="点击或拖拽文件上传" data-max-bytes="${maxBytes}">
+          <div class="dz" id="dropZone" tabindex="0" role="button" aria-labelledby="uploadDzTitle uploadDzHint" data-max-bytes="${maxBytes}">
             <span class="dz-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17V5"/><path d="m7 10 5-5 5 5"/><path d="M5 19h14"/></svg></span>
-            <span class="dz-title">点击选择，或拖拽文件到此处</span>
-            <span class="dz-hint">支持直接粘贴 · 单个文件上限 ${escapeHtml(formatFileSize(maxBytes))}</span>
+            <span class="dz-title" id="uploadDzTitle">点击选择，或拖拽文件到此处</span>
+            <span class="dz-hint" id="uploadDzHint">支持直接粘贴 · 单个文件上限 ${escapeHtml(formatFileSize(maxBytes))}</span>
+            <label for="fileInput" class="sr-only">选择文件</label>
             <input type="file" name="file" id="fileInput" class="dz-input" multiple>
           </div>
           <div class="file-chips" id="fileList"></div>
@@ -165,17 +167,17 @@ ${codeBoxes({ groupId: 'pickupBoxes', hiddenId: 'pickupCode', name: 'code', auto
           <div class="extra-body">
             <div class="field-row">
               <div class="input-group">
-                <label>有效期 ${tip('有效期后文件将被销毁')}</label>
+                <label for="fileExpireValue">有效期 ${tip('有效期后文件将被销毁')}</label>
 ${expireControl({ valueId: 'fileExpireValue', styleId: 'fileExpireStyle', days })}
               </div>
               <div class="input-group">
-                <label>最大下载次数 ${tip('设置为 -1 则不限制次数')}</label>
+                <label for="fileMaxDownloads">最大下载次数 ${tip('设置为 -1 则不限制次数')}</label>
                 <input type="number" id="fileMaxDownloads" name="max_downloads" value="-1" min="-1" class="input" placeholder="不限">
               </div>
             </div>
             <div class="input-group">
               <label>自定义取件码 <span class="hint">（可选，留空自动生成）</span></label>
-${codeBoxes({ groupId: 'fileCodeBoxes', hiddenId: 'fileCode', name: 'code' })}
+${codeBoxes({ groupId: 'fileCodeBoxes', hiddenId: 'fileCode', name: 'code', ariaPrefix: '自定义取件码' })}
             </div>
           </div>
         </details>
@@ -191,6 +193,7 @@ ${codeBoxes({ groupId: 'fileCodeBoxes', hiddenId: 'fileCode', name: 'code' })}
       <form action="/api/upload/text" method="post" onsubmit="return prepareTextSubmit(event)">
         <input type="hidden" name="cf-turnstile-response" id="textTurnstileToken">
         <div class="input-group">
+          <label for="textInput" class="sr-only">文本内容</label>
           <textarea name="text" id="textInput" class="input" placeholder="粘贴或输入要分享的文本内容…" required oninput="updateTextBytes(this)"></textarea>
           <div class="progress-meta"><span id="textBytes">0 B</span><span>上限 ${MAX_TEXT_BYTES / 1024} KB</span></div>
         </div>
@@ -199,17 +202,17 @@ ${codeBoxes({ groupId: 'fileCodeBoxes', hiddenId: 'fileCode', name: 'code' })}
           <div class="extra-body">
             <div class="field-row">
               <div class="input-group">
-                <label>有效期 ${tip('有效期后内容将被销毁')}</label>
+                <label for="textExpireValue">有效期 ${tip('有效期后内容将被销毁')}</label>
 ${expireControl({ valueId: 'textExpireValue', styleId: 'textExpireStyle', names: { value: 'expire_value', style: 'expire_style' }, days })}
               </div>
               <div class="input-group">
-                <label>最大查看次数 ${tip('设置为 -1 则不限制次数')}</label>
+                <label for="textMaxDownloads">最大查看次数 ${tip('设置为 -1 则不限制次数')}</label>
                 <input type="number" id="textMaxDownloads" name="max_downloads" value="-1" min="-1" class="input" placeholder="不限">
               </div>
             </div>
             <div class="input-group">
               <label>自定义取件码 <span class="hint">（可选，留空自动生成）</span></label>
-${codeBoxes({ groupId: 'textCodeBoxes', hiddenId: 'textCode', name: 'code' })}
+${codeBoxes({ groupId: 'textCodeBoxes', hiddenId: 'textCode', name: 'code', ariaPrefix: '自定义取件码' })}
             </div>
           </div>
         </details>
@@ -227,7 +230,13 @@ ${codeBoxes({ groupId: 'textCodeBoxes', hiddenId: 'textCode', name: 'code' })}
     <script src="/static/home.js?v=${HOME_JS_HASH}" defer></script>
 `;
 
-  return layout('FileCodeBox', card(pickupCard) + card(sendCard), false, opts.wallpaperUrl ?? '');
+  return layout(
+    'FileCodeBox',
+    card(pickupCard) + card(sendCard),
+    false,
+    opts.wallpaperUrl ?? '',
+    'FileCodeBox 临时文件分享：上传文件或文本，获取 4 位取件码，随时随地安全取件。',
+  );
 }
 
 // ===================== 取件页 =====================
@@ -245,7 +254,7 @@ ${codeBoxes({ groupId: 'pickupBoxes', hiddenId: 'pickupCode', name: 'code', auto
       <button type="submit" class="btn btn-primary btn-auto">取件</button>
     </form>
     ${codeGroupsScript()}`;
-  return layout('取件', card(content), false, wallpaperUrl);
+  return layout('取件', card(content), false, wallpaperUrl, '输入 4 位取件码，下载 FileCodeBox 中分享的文件或文本。');
 }
 
 // ===================== 文件 / 文本取件页 =====================
@@ -350,7 +359,7 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
             });
         })();
         </script>`;
-    return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl);
+    return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl, '查看并下载 FileCodeBox 分享的文件或文本。');
   }
 
   const left = `
@@ -529,7 +538,7 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
           });
         })();
         </script>`;
-  return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl);
+  return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl, '查看并下载 FileCodeBox 分享的文件或文本。');
 }
 
 // ===================== 错误页 / 登录页 =====================
@@ -540,7 +549,7 @@ export function errorPage(title: string, message: string, wallpaperUrl = ''): st
     <div class="header"><h1>${escapeHtml(title)}</h1></div>
     <p style="text-align:center">${escapeHtml(message)}</p>
     <a href="/" class="btn btn-secondary" style="margin-top:16px">返回</a>`;
-  return layout(escapeHtml(title), card(content), false, wallpaperUrl);
+  return layout(escapeHtml(title), card(content), false, wallpaperUrl, 'FileCodeBox 页面提示。');
 }
 
 export function adminLoginPage(error?: string, wallpaperUrl = ''): string {
@@ -548,10 +557,10 @@ export function adminLoginPage(error?: string, wallpaperUrl = ''): string {
     ${pageHeader('管理员登录', 'FileCodeBox 后台管理', '<a href="/">首页</a>')}
     ${error ? `<div style="color:var(--color-danger);text-align:center;margin-bottom:16px;font-size:14px">${escapeHtml(error)}</div>` : ''}
     <form action="/admin/login" method="post">
-      <div class="input-group"><label>密码</label><input type="password" name="password" class="input" placeholder="输入管理员密码" required autofocus></div>
+      <div class="input-group"><label for="adminPassword">密码</label><input id="adminPassword" type="password" name="password" class="input" placeholder="输入管理员密码" required autofocus></div>
       <button type="submit" class="btn btn-primary">登录</button>
     </form>`;
-  return layout('管理员登录', card(content), false, wallpaperUrl);
+  return layout('管理员登录', card(content), false, wallpaperUrl, 'FileCodeBox 管理员登录。');
 }
 
 // ===================== 管理面板 =====================
@@ -638,20 +647,20 @@ export function adminPanel(
         <div class="extra-body">
           <div class="filter-bar">
             <div class="input-group">
-              <label>关键词</label>
-              <input type="text" name="keyword" class="input" value="${escapeHtml(filters.keyword)}" placeholder="文件名搜索">
+              <label for="filterKeyword">关键词</label>
+              <input id="filterKeyword" type="text" name="keyword" class="input" value="${escapeHtml(filters.keyword)}" placeholder="文件名搜索">
             </div>
             <div class="input-group">
-              <label>起始日期</label>
-              <input type="date" name="date_from" class="input" value="${escapeHtml(filters.dateFrom)}" min="2020-01-01">
+              <label for="filterDateFrom">起始日期</label>
+              <input id="filterDateFrom" type="date" name="date_from" class="input" value="${escapeHtml(filters.dateFrom)}" min="2020-01-01">
             </div>
             <div class="input-group">
-              <label>截止日期</label>
-              <input type="date" name="date_to" class="input" value="${escapeHtml(filters.dateTo)}" min="2020-01-01">
+              <label for="filterDateTo">截止日期</label>
+              <input id="filterDateTo" type="date" name="date_to" class="input" value="${escapeHtml(filters.dateTo)}" min="2020-01-01">
             </div>
             <div class="input-group">
-              <label>排序</label>
-              <select name="sort" class="input">${sortOptions}</select>
+              <label for="filterSort">排序</label>
+              <select id="filterSort" name="sort" class="input">${sortOptions}</select>
             </div>
           </div>
           <div class="filter-actions">
@@ -670,7 +679,7 @@ export function adminPanel(
       ${page > 1 ? `<a href="${pageUrl(page - 1)}">&larr; 上一页</a>` : ''}
       ${page < totalPages ? `<a href="${pageUrl(page + 1)}">下一页 &rarr;</a>` : ''}
     </div>`;
-  return layout(ADMIN_TITLE, card(content), true, wallpaperUrl);
+  return layout(ADMIN_TITLE, card(content), true, wallpaperUrl, 'FileCodeBox 管理面板：查看与管理已上传文件。');
 }
 
 
@@ -707,32 +716,32 @@ export function adminSettingsPage(o: SettingsInput, saved = false): string {
     ${saved ? '<div class="form-success">已保存</div>' : ''}
     <form method="post" action="/admin/settings">
       <div class="input-group">
-        <label>单文件上限（MB）</label>
-        <input type="number" name="maxFileSizeMb" class="input" min="0.1" step="0.1" value="${mb(o.config.maxSize)}">
+        <label for="maxFileSizeMb">单文件上限（MB）</label>
+        <input id="maxFileSizeMb" type="number" name="maxFileSizeMb" class="input" min="0.1" step="0.1" value="${mb(o.config.maxSize)}">
         <div class="hint">清空或非法值将保持当前值</div>
       </div>
       <div class="input-group">
-        <label>默认有效期（天）</label>
-        <input type="number" name="defaultExpireDays" class="input" min="1" max="${MAX_CONFIG_EXPIRE_DAYS}" value="${o.config.defaultExpireDays}">
+        <label for="defaultExpireDays">默认有效期（天）</label>
+        <input id="defaultExpireDays" type="number" name="defaultExpireDays" class="input" min="1" max="${MAX_CONFIG_EXPIRE_DAYS}" value="${o.config.defaultExpireDays}">
       </div>
       <div class="input-group">
-        <label>全站总占用上限（MB）</label>
-        <input type="number" name="maxTotalStorageMb" class="input" min="0" step="0.1" value="${mb(o.config.maxTotalStorage)}" placeholder="0 = 不限制">
+        <label for="maxTotalStorageMb">全站总占用上限（MB）</label>
+        <input id="maxTotalStorageMb" type="number" name="maxTotalStorageMb" class="input" min="0" step="0.1" value="${mb(o.config.maxTotalStorage)}" placeholder="0 = 不限制">
         <div class="hint">当前已用 ${formatFileSize(o.used)}；超限时新上传返回 507</div>
       </div>
       <div class="input-group">
-        <label>自定义壁纸</label>
-        <input type="url" name="wallpaperUrl" class="input" maxlength="500" value="${escapeHtml(o.config.wallpaperUrl)}" placeholder="https://example.com/bg.jpg">
+        <label for="wallpaperUrl">自定义壁纸</label>
+        <input id="wallpaperUrl" type="url" name="wallpaperUrl" class="input" maxlength="500" value="${escapeHtml(o.config.wallpaperUrl)}" placeholder="https://example.com/bg.jpg">
         <div class="hint">填写图片 URL；留空使用默认随机图</div>
       </div>
       <div class="input-group">
-        <label class="check-line"><input type="checkbox" name="openUpload" value="1"${o.config.openUpload ? ' checked' : ''}> 允许游客上传</label>
+        <label class="check-line" for="openUpload"><input id="openUpload" type="checkbox" name="openUpload" value="1"${o.config.openUpload ? ' checked' : ''}> 允许游客上传</label>
       </div>
       <div class="input-group">
-        <label class="check-line"><input type="checkbox" name="turnstileEnabled" value="1"${o.config.turnstileEnabled ? ' checked' : ''}${o.turnstileReady ? '' : ' disabled'}> 上传需要人机校验（Turnstile）</label>
+        <label class="check-line" for="turnstileEnabled"><input id="turnstileEnabled" type="checkbox" name="turnstileEnabled" value="1"${o.config.turnstileEnabled ? ' checked' : ''}${o.turnstileReady ? '' : ' disabled'}> 上传需要人机校验（Turnstile）</label>
         <div class="hint">${o.turnstileReady ? '已配置站点键与密钥' : '未配置 TURNSTILE_SITE_KEY / TURNSTILE_SECRET，暂不可开启'}</div>
       </div>
       <button type="submit" class="btn btn-primary">保存设置</button>
     </form>`;
-  return layout('系统设置', card(content), true, o.config.wallpaperUrl);
+  return layout('系统设置', card(content), true, o.config.wallpaperUrl, 'FileCodeBox 系统设置。');
 }

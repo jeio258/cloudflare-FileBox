@@ -16,7 +16,7 @@
 - ⚙️ **系统设置（存 D1）** — 单文件上限、默认有效期、全站总配额、自定义壁纸、游客上传、Turnstile；保存即生效，部署不覆盖
 - 🚧 **配额与限流** — 全站存储配额（507）、上传 10 次/分、登录 5 次/分、失败查询 5 次/分
 - ⏰ **自动过期** — 到期清理 R2（含缩略图）+ D1 + 取件码；Cron 每 30 分钟
-- 🎨 **zinc 版式** — 中性配色 + 随机图背景（t.alcy.cc），深色模式
+- 🎨 **zinc 版式** — 中性配色 + 随机图背景（t.alcy.cc），深色模式；样式随页面内联减少首屏阻塞
 - 🔌 **开放 API** — 兼容 FileCodeBox v2.1.0，免登录游客上传（可关闭）
 
 ## 🛡️ 安全特性
@@ -173,7 +173,7 @@ curl https://<你的项目>.pages.dev/api/status
 返回 `{"ok":true,"adminPasswordConfigured":true,...}` 即部署成功。
 
 首次请求会惰性建表，Pages 维护入口也会按版本检查初始化，无需手动初始化。
-定时清理（过期文件、孤儿对象、限流键、超时分片、孤儿分片会话 `session:` 登记对象、无主占用码）已内置在 Pages 入口中，不需要额外部署定时任务。
+定时清理（过期文件、孤儿对象、限流键、超时分片、孤儿分片会话 `session:` 登记对象、孤立 `fc_chunk_parts`、过期无主占用码）已内置在 Pages 入口中，不需要额外部署定时任务。
 
 #### 7. 自定义域名
 
@@ -313,7 +313,7 @@ curl -X POST "https://你的域名/api/admin/password" \
 "triggers": { "crons": ["*/30 * * * *"] }
 ```
 
-维护项包括：过期文件、孤儿 R2 对象、限流键、超时分片任务、孤儿分片会话（R2 `session:` 登记对象）与无主占用码（`fc_used_codes`）清理。
+维护项包括：过期文件、孤儿 R2 对象（含缩略图）、限流键、超时分片任务、孤儿分片会话（R2 `session:` 登记对象）、孤立分片记录（`fc_chunk_parts`）与过期无主占用码（`fc_used_codes`）清理。
 
 ## ⚙️ 环境变量
 
@@ -362,7 +362,7 @@ cloudflare-FileBox/
 │   ├── respond.ts             # 响应层：json/html/compat 三种出口 + 参数提取
 │   ├── qr.ts                  # 二维码
 │   ├── routes/
-│   │   ├── static.ts          # 静态资源（css / home.js）
+│   │   ├── static.ts          # 静态资源（构建压缩后的 home.js）
 │   │   ├── pages.ts           # 页面（首页 / 取件落地 / 取件页）
 │   │   ├── api.ts             # 业务 API（上传 / 读取 / 批量码 / 缩略图）
 │   │   ├── admin.ts           # 管理面板 / 设置 / 自检
@@ -371,7 +371,8 @@ cloudflare-FileBox/
 │       ├── layout.ts          # HTML 布局
 │       ├── style.ts           # zinc 设计系统 CSS（随机图背景）
 │       ├── pages.ts           # 页面模板
-│       ├── home-script.ts     # 首页上传/取件脚本
+│       ├── home-script.ts     # 首页上传/取件脚本（源码）
+│       ├── home-script.min.ts # 首页脚本压缩产物（npm run build:client 生成）
 │       ├── transfer.ts        # 传输进度/速度脚本片段
 │       └── hash.ts            # 前端哈希/校验脚本
 ├── entries/
@@ -380,6 +381,7 @@ cloudflare-FileBox/
 │   ├── preflight.mjs          # 部署前检查（Secret 是否仍在）
 │   ├── smoke.mjs              # 部署后冒烟（打真实域名，7 项）
 │   ├── browser-test.mjs       # 无头浏览器端到端测试
+│   ├── build-client.mjs       # 首页脚本压缩构建脚本
 │   └── build-pages.mjs        # Pages 构建脚本
 ├── wrangler.jsonc
 ├── tsconfig.json
@@ -395,10 +397,11 @@ cloudflare-FileBox/
 - **响应与错误**：`respond.ts` 统一 json/html/compat 三种出口；业务错误 `HttpError`，未知异常掩码并记录
 - **下载实现**：`/api/download/:code` 从入口数据面直出（不经 Hono 路由与全局中间件），R2 流式返回 `ETag` / `Range` / `If-Range` 与 206；并行 Range 分段下载仅对 `> 8MiB 且 <= 128MiB` 的文件启用，`<= 8MiB` 或 `> 128MiB` 走原生单流。并行下载失败时：首段响应头未返回前自动回退原生下载；首段响应头已返回（已计数）后不再自动回退，仅提示手动重试以避免重复计数
 - **传输策略**：上传/下载共用同一 `TRANSFER_JS` 传输脚本（格式化/速率/网络档位/重试），单片/分段重试最多 3 次带退避；下载并发按 2G/3G=2、移动=3、桌面=4，`saveData` 走原生单流。
-- **测试**：`npm run smoke <域名>` 打真实地址 7 项；`scripts/browser-test.mjs` 端到端
-- **取件码复用机制**：原子抢占（`claimCode`）+ 删除/过期/取消后 `releaseCode` 释放，可循环使用
+- **页面资源**：样式由 `layout.ts` 内联到 `<head>`（去掉同步外链阻塞）；首页脚本源码在 `templates/home-script.ts`，由 `npm run build:client`（esbuild）压缩生成 `home-script.min.ts`；`dev`/`deploy`/`build:pages` 已自动前置该步骤，内容哈希变更自动换 `?v=` URL 并 immutable 缓存
+- **测试**：`npm run smoke <域名>` 打真实地址 7 项，瞬时网络/网关错误自动重试（GET/HEAD 3 次、写请求 2 次），三类上传均使用 5 分钟短有效期；`scripts/browser-test.mjs` 端到端（幂等导航失败重试）
+- **取件码复用机制**：`fc_used_codes.expires_at` 预约 TTL（批量预占 30 分钟、单上传/adopt 6 小时；schema v6）；`claimCode` 原子排斥 `fc_files`/`fc_chunk_uploads` 同码并可回收过期无主预约，`releaseCode` 在删除/过期/取消后释放复用
 - **下载计数**：`incrementDownload` 原子更新，避免并发超限；HEAD 不计数
-- **过期清理**：Cron 每 30 分钟清理过期文件、孤儿 R2 对象、限流键、超时分片任务、孤儿分片会话（R2 `session:` 登记对象）与无主占用码（`fc_used_codes`）；Pages 入口内置同一维护逻辑（请求触发 + D1 抢锁）
+- **过期清理**：Cron 每 30 分钟清理过期文件、孤儿 R2 对象（含缩略图）、限流键、超时分片任务、孤儿分片会话（R2 `session:` 登记对象）、孤立分片记录 `fc_chunk_parts` 与过期无主占用码（`fc_used_codes`，仅 `expires_at` 到期且不在文件/在途分片任务中的码才删除）；Pages 入口内置同一维护逻辑（请求触发 + D1 抢锁）
 
 ## 🔧 技术栈
 

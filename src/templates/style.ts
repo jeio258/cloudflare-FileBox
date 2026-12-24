@@ -74,6 +74,18 @@ export const STYLE = `
 *, *::before, *::after { margin:0; padding:0; box-sizing:border-box; }
 /* 作者样式里的 display（例如 .file-icon 的 inline-flex）会盖掉 UA 的 [hidden] 规则 */
 [hidden] { display: none !important; }
+/* 仅屏幕阅读器可见：保留可聚焦与可访问名称，视觉上不占位 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 
 body {
   font-family: var(--font-body);

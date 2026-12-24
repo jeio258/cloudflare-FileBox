@@ -96,6 +96,10 @@ export const MESSAGES = {
 
 /** 分片任务无活动多久后回收（put 会刷新活跃时间） */
 export const CHUNK_STALE_MS = 6 * 3_600_000;
+/** 单上传/adopt 后取件码保护时长：与分片任务回收口径一致 */
+export const UPLOAD_RESERVATION_MS = CHUNK_STALE_MS;
+/** 批量分配/默认取件码预占时长：覆盖选文件与上传启动前的准备期 */
+export const CODE_RESERVATION_MS = 30 * 60_000;
 /** 孤儿 R2 对象宽限期：上传先写 R2 后写 D1，过早清理会丢数据 */
 export const ORPHAN_GRACE_MS = 3_600_000;
 

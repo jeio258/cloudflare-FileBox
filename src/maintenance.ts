@@ -4,7 +4,14 @@
  */
 
 import type { Env } from './types';
-import { SCHEMA_VERSION, getSchemaVersion, initDB, cleanupRateLimits, cleanupUsedCodes } from './db';
+import {
+  SCHEMA_VERSION,
+  cleanupOrphanChunkParts,
+  cleanupRateLimits,
+  cleanupUsedCodes,
+  getSchemaVersion,
+  initDB,
+} from './db';
 import { cleanupOrphanObjects, purgeExpiredFiles } from './files';
 import { cleanupOrphanSessions, cleanupStaleChunks } from './upload';
 import { RATE_WINDOW_MS } from './utils';
@@ -16,6 +23,7 @@ export interface MaintenanceReport {
   rateLimits: number;
   staleChunks: number;
   orphanSessions: number;
+  orphanChunkParts: number;
   orphanCodes: number;
   errors: string[];
 }
@@ -41,6 +49,7 @@ export async function runMaintenance(env: Env): Promise<MaintenanceReport> {
   const rateLimits = await step(errors, 'rateLimits', () => cleanupRateLimits(env.DB, RATE_WINDOW_MS), 0);
   const staleChunks = await step(errors, 'staleChunks', () => cleanupStaleChunks(env), 0);
   const orphanSessions = await step(errors, 'orphanSessions', () => cleanupOrphanSessions(env), 0);
+  const orphanChunkParts = await step(errors, 'orphanChunkParts', () => cleanupOrphanChunkParts(env.DB), 0);
   const orphanCodes = await step(errors, 'orphanCodes', () => cleanupUsedCodes(env.DB), 0);
 
   return {
@@ -50,6 +59,7 @@ export async function runMaintenance(env: Env): Promise<MaintenanceReport> {
     rateLimits,
     staleChunks,
     orphanSessions,
+    orphanChunkParts,
     orphanCodes,
     errors,
   };

@@ -3,15 +3,16 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "npm run preflight && wrangler deploy",
+    "dev": "npm run build:client && wrangler dev",
+    "deploy": "npm run build:client && npm run preflight && wrangler deploy",
     "test": "node scripts/browser-test.mjs",
     "typecheck": "tsc --noEmit",
     "preflight": "node scripts/preflight.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "build:pages": "node scripts/build-pages.mjs",
+    "build:pages": "npm run build:client && node scripts/build-pages.mjs",
     "dev:pages": "npm run build:pages && wrangler pages dev dist-pages",
-    "deploy:pages": "npm run build:pages && wrangler pages deploy dist-pages"
+    "deploy:pages": "npm run build:pages && wrangler pages deploy dist-pages",
+    "build:client": "node scripts/build-client.mjs"
   },
   "dependencies": {
     "hono": "^4.13.7",

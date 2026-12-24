@@ -3,6 +3,7 @@
  * 数据库行的 snake_case 形状仅在本文件内出现，避免命名在两套体系间泄漏。
  */
 
+import { CODE_RESERVATION_MS } from './utils';
 import type {
   ChunkPart,
   ChunkPartRow,
@@ -16,7 +17,7 @@ import type {
 } from './types';
 
 /** 表结构版本：增删表/列时必须 +1；ensureSchema 据此决定是否补建 */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 const SCHEMA_KEY = 'schema_version';
 
 // ===================== 行 → 领域模型 =====================
@@ -72,7 +73,7 @@ const SCHEMA_STATEMENTS = [
   )`,
   'CREATE INDEX IF NOT EXISTS idx_fc_code ON fc_files(code)',
   'CREATE INDEX IF NOT EXISTS idx_fc_expire ON fc_files(expire_at)',
-  'CREATE TABLE IF NOT EXISTS fc_used_codes (code TEXT PRIMARY KEY)',
+  'CREATE TABLE IF NOT EXISTS fc_used_codes (code TEXT PRIMARY KEY, expires_at INTEGER NOT NULL DEFAULT 0)',
   `CREATE TABLE IF NOT EXISTS fc_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -114,20 +115,31 @@ const SCHEMA_STATEMENTS = [
  * 旧布局（token 存设置表、限流存设置表 JSON）在此一次性迁移。
  */
 export async function initDB(db: D1Database): Promise<void> {
+  const previousVersion = await getSchemaVersion(db);
   for (const sql of SCHEMA_STATEMENTS) await db.prepare(sql).run();
 
   // 列已存在时 SQLite 报 duplicate column，忽略即可；其它 DDL/迁移错误必须抛出，不能写入新版本号
-  const alter = async (sql: string) => {
+  const alter = async (sql: string): Promise<boolean> => {
     try {
       await db.prepare(sql).run();
+      return true;
     } catch (e) {
       if (!/duplicate column/i.test(String(e))) throw e;
+      return false;
     }
   };
   await alter('ALTER TABLE fc_files ADD COLUMN is_text INTEGER DEFAULT 0');
   await alter('ALTER TABLE fc_files ADD COLUMN has_thumb INTEGER DEFAULT 0');
   await alter("ALTER TABLE fc_chunk_uploads ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''");
   await alter('ALTER TABLE fc_chunk_uploads ADD COLUMN r2_upload_id TEXT');
+  const addedExpiresAt = await alter('ALTER TABLE fc_used_codes ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0');
+  // 仅版本升级/缺列补齐时回填；WHERE expires_at = 0 保证 /api/init 重跑不改动已占用的未来时间
+  if (previousVersion < SCHEMA_VERSION || addedExpiresAt) {
+    await db
+      .prepare('UPDATE fc_used_codes SET expires_at = ? WHERE expires_at = 0')
+      .bind(Date.now() + CODE_RESERVATION_MS)
+      .run();
+  }
   await db
     .prepare(
       "INSERT OR IGNORE INTO fc_state(key, value) SELECT 'admin_token', value FROM fc_settings WHERE key = 'admin_token'",
@@ -319,35 +331,68 @@ export async function findExistingCodes(db: D1Database, codes: string[]): Promis
 // ===================== 取件码占用 =====================
 
 /**
- * 原子抢占取件码：单条语句同时排除占用表与 fc_files 中任何同码记录（含待清理的过期行，
- * 避免与 fc_files.code UNIQUE 冲突）。过期行由维护/删除路径清理并释放占用。
- * INSERT OR IGNORE 的 changes 即并发门闩。
+ * 原子抢占/回收取件码（单条 UPSERT）：
+ * - code 在 fc_files（含待清理过期行）或 fc_chunk_uploads 中时禁止抢占；
+ * - 占用表已有同码且未过期时禁止抢占；已过期且无文件/分片占用时回收并续期；
+ * - 无占用记录时新增并写入过期时间。changes === 1 即抢到。
  */
-export async function claimCode(db: D1Database, code: string): Promise<boolean> {
+export async function claimCode(
+  db: D1Database,
+  code: string,
+  ttlMs = CODE_RESERVATION_MS,
+): Promise<boolean> {
+  const now = Date.now();
   const result = await db
     .prepare(
-      `INSERT OR IGNORE INTO fc_used_codes(code)
-       SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM fc_files WHERE code = ?1)`,
+      `INSERT INTO fc_used_codes(code, expires_at)
+       SELECT ?1, ?2
+       WHERE NOT EXISTS (SELECT 1 FROM fc_files WHERE code = ?1)
+         AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code = ?1)
+       ON CONFLICT(code) DO UPDATE SET expires_at = excluded.expires_at
+       WHERE fc_used_codes.expires_at <= ?3`,
     )
-    .bind(code)
+    .bind(code, now + ttlMs, now)
     .run();
-  return result.meta.changes === 1;
+  return (result.meta.changes ?? 0) === 1;
 }
 
-/** 取件码是否已被预占（存在于占用表） */
-export async function isCodeReserved(db: D1Database, code: string): Promise<boolean> {
-  const row = await db.prepare('SELECT 1 FROM fc_used_codes WHERE code = ?').bind(code).first();
-  return row !== null;
+/** adopt 已预占的码并延长保护期：仅未过期记录可续期，原子 UPDATE */
+export async function extendCodeReservation(db: D1Database, code: string, ttlMs: number): Promise<boolean> {
+  const now = Date.now();
+  const result = await db
+    .prepare(
+      `UPDATE fc_used_codes SET expires_at = ?1
+       WHERE code = ?2 AND expires_at > ?3
+         AND NOT EXISTS (SELECT 1 FROM fc_files WHERE code = ?2)
+         AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code = ?2)`,
+    )
+    .bind(now + ttlMs, code, now)
+    .run();
+  return (result.meta.changes ?? 0) > 0;
 }
 
 export async function releaseCode(db: D1Database, code: string): Promise<void> {
   await db.prepare('DELETE FROM fc_used_codes WHERE code = ?').bind(code).run();
 }
 
-/** 清理无主占用码（删除中途失败的兜底） */
+/** 清理过期且无文件/在途分片占用的取件码（删除中途失败的兜底） */
 export async function cleanupUsedCodes(db: D1Database): Promise<number> {
   const result = await db
-    .prepare('DELETE FROM fc_used_codes WHERE code NOT IN (SELECT code FROM fc_files)')
+    .prepare(
+      `DELETE FROM fc_used_codes
+       WHERE expires_at <= ?
+         AND code NOT IN (SELECT code FROM fc_files)
+         AND code NOT IN (SELECT code FROM fc_chunk_uploads)`,
+    )
+    .bind(Date.now())
+    .run();
+  return result.meta?.changes ?? 0;
+}
+
+/** 清理已无对应分片任务的孤立 part 行 */
+export async function cleanupOrphanChunkParts(db: D1Database): Promise<number> {
+  const result = await db
+    .prepare('DELETE FROM fc_chunk_parts WHERE upload_id NOT IN (SELECT upload_id FROM fc_chunk_uploads)')
     .run();
   return result.meta?.changes ?? 0;
 }

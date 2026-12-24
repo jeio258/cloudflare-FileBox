@@ -23,10 +23,66 @@ const check = async (name, fn) => {
   }
 };
 
-const req = async (path, init) => {
-  const res = await fetch(base + path, init);
-  return res;
+const REQUEST_TIMEOUT_MS = 30_000;
+const RETRY_BASE_MS = 300;
+const RETRYABLE_STATUS = new Set([502, 503, 504]);
+const RETRYABLE_NETWORK_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'EPIPE',
+  'ETIMEDOUT',
+  'ENETUNREACH',
+  'EAI_AGAIN',
+  'ERR_SOCKET_CLOSED',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+]);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// 仅对瞬态网络故障/网关错误重试；业务 4xx 与最终错误保持原始 fetch 语义。
+const isTransientFetchError = (err) => {
+  const seen = new Set();
+  const walk = (e) => {
+    if (!e || typeof e !== 'object' || seen.has(e)) return false;
+    seen.add(e);
+    if (e.name === 'TimeoutError' || e.name === 'AbortError') return true;
+    if (typeof e.code === 'string' && RETRYABLE_NETWORK_CODES.has(e.code)) return true;
+    const message = typeof e.message === 'string' ? e.message : '';
+    if (/fetch failed|ECONNRESET|EPIPE|ETIMEDOUT|socket hang up|other side closed|aborted/i.test(message)) return true;
+    if (Array.isArray(e.errors) && e.errors.some(walk)) return true;
+    return walk(e.cause);
+  };
+  return walk(err);
 };
+
+const reqWithRetry = async (path, init = {}) => {
+  const method = String(init.method || 'GET').toUpperCase();
+  // POST/PUT 等非幂等请求最多 2 次尝试，避免瞬态通知造成重复测试文件/分片；
+  // 测试文件均设 5 分钟短有效期，可接受极小概率重复。
+  const maxAttempts = method === 'GET' || method === 'HEAD' ? 3 : 2;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const signal = init.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+      const res = await fetch(base + path, { ...init, signal });
+      if (RETRYABLE_STATUS.has(res.status) && attempt < maxAttempts) {
+        await res.body?.cancel().catch(() => {});
+        await sleep(RETRY_BASE_MS * 2 ** (attempt - 1));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      if (attempt < maxAttempts && isTransientFetchError(err)) {
+        await sleep(RETRY_BASE_MS * 2 ** (attempt - 1));
+        continue;
+      }
+      throw err;
+    }
+  }
+};
+const req = reqWithRetry;
 const expectStatus = (res, want) => {
   if (res.status !== want) throw new Error(`HTTP ${res.status}，期望 ${want}`);
 };
@@ -55,7 +111,7 @@ await check('/api/status', async () => {
 
 await check('普通上传 → 下载内容一致', async () => {
   const body = `smoke-${ts}`;
-  const res = await req(`/api/upload?code=${9000 + (ts % 900)}`, {
+  const res = await req(`/api/upload?code=${9000 + (ts % 900)}&expire_style=minute&expire_value=5`, {
     method: 'POST',
     headers: { 'X-Filename': 'smoke.txt', 'Content-Type': 'text/plain' },
     body,
@@ -74,7 +130,7 @@ await check('文本上传 → 读取一致', async () => {
   const res = await req('/api/upload/text', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ text }),
+    body: new URLSearchParams({ text, expire_style: 'minute', expire_value: '5' }),
     redirect: 'manual',
   });
   if (![200, 303].includes(res.status)) throw new Error(`HTTP ${res.status}`);
@@ -93,7 +149,7 @@ await check('分片上传 → 合并下载一致', async () => {
     await req('/api/upload/chunk/init', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filename: 'smoke-chunk.bin', size, total_chunks: 1 }),
+      body: JSON.stringify({ filename: 'smoke-chunk.bin', size, total_chunks: 1, expire_style: 'minute', expire_value: 5 }),
     }),
   );
   if (!init.upload_id) throw new Error(`init 失败: ${JSON.stringify(init)}`);

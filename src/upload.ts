@@ -14,12 +14,12 @@ import {
   claimCode,
   deleteChunkParts,
   deleteChunkTask,
+  extendCodeReservation,
   getChunkTask,
   getFileByCode,
   getStorageUsed,
   insertChunkTask,
   insertFile,
-  isCodeReserved,
   listChunkParts,
   releaseCode,
   saveChunkPart,
@@ -41,10 +41,12 @@ import {
   CHUNK_SIZE,
   CHUNK_STALE_MS,
   CHUNK_THRESHOLD,
+  CODE_RESERVATION_MS,
   HttpError,
   MAX_TEXT_BYTES,
   MESSAGES,
   SESSION_PREFIX,
+  UPLOAD_RESERVATION_MS,
   fileKey,
   generateCode,
   getClientIp,
@@ -92,7 +94,7 @@ export async function allocateCodeRun(env: Env, count: number): Promise<string[]
     const claimed: string[] = [];
     let ok = true;
     for (const code of codes) {
-      if (!(await claimCode(env.DB, code))) {
+      if (!(await claimCode(env.DB, code, CODE_RESERVATION_MS))) {
         ok = false;
         break;
       }
@@ -104,10 +106,12 @@ export async function allocateCodeRun(env: Env, count: number): Promise<string[]
   throw new HttpError(500, MESSAGES.codeRunFailed);
 }
 
-/** 认领批量接口预占的码（已存在于占用表，不再重复抢占） */
+/** 认领批量接口预占的码：校验未过期并延长单上传保护期 */
 async function adoptCode(rawCode: string, env: Env): Promise<string> {
   if (!isValidCode(rawCode)) throw new HttpError(400, MESSAGES.codeFormat);
-  if (!(await isCodeReserved(env.DB, rawCode))) throw new HttpError(409, MESSAGES.codeNotReserved);
+  if (!(await extendCodeReservation(env.DB, rawCode, UPLOAD_RESERVATION_MS))) {
+    throw new HttpError(409, MESSAGES.codeNotReserved);
+  }
   return rawCode;
 }
 
@@ -121,7 +125,7 @@ async function allocateCode(rawCode: string, env: Env): Promise<string> {
 
   for (let i = 0; i < 20; i++) {
     const code = rawCode || generateCode();
-    if (await claimCode(env.DB, code)) return code;
+    if (await claimCode(env.DB, code, UPLOAD_RESERVATION_MS)) return code;
     if (rawCode) break;
   }
   throw new HttpError(rawCode ? 409 : 500, rawCode ? MESSAGES.codeTaken : MESSAGES.codeGenerateFailed);
