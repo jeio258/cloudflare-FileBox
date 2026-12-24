@@ -5,8 +5,10 @@
 import {
   DOWNLOAD_CONCURRENCY,
   TRANSFER_MAX_ATTEMPTS,
+  TRANSFER_PAINT_INTERVAL_MS,
   TRANSFER_RETRY_BASE_MS,
   UPLOAD_CONCURRENCY,
+  UPLOAD_MAX_ATTEMPTS,
 } from '../utils';
 
 export const TRANSFER_JS = `
@@ -34,7 +36,7 @@ export const TRANSFER_JS = `
     }
 
     var TRANSFER_MAX_ATTEMPTS = ${TRANSFER_MAX_ATTEMPTS};
-    var UPLOAD_CONCURRENCY = ${UPLOAD_CONCURRENCY};
+    var TRANSFER_PAINT_INTERVAL_MS = ${TRANSFER_PAINT_INTERVAL_MS};
     function transferNetwork() {
       var conn = navigator.connection || {};
       return {
@@ -44,10 +46,43 @@ export const TRANSFER_JS = `
           /Mobi|Android/i.test(navigator.userAgent || '')
       };
     }
+    function uploadConcurrency(net) {
+      return net.saveData || net.slow ? ${UPLOAD_CONCURRENCY.slow} : (net.mobile ? ${UPLOAD_CONCURRENCY.mobile} : ${UPLOAD_CONCURRENCY.desktop});
+    }
+    function uploadMaxAttempts(net) {
+      return net.saveData || net.slow ? ${UPLOAD_MAX_ATTEMPTS.slow} : (net.mobile ? ${UPLOAD_MAX_ATTEMPTS.mobile} : ${UPLOAD_MAX_ATTEMPTS.desktop});
+    }
     function downloadConcurrency(net) {
       return net.slow ? ${DOWNLOAD_CONCURRENCY.slow} : (net.mobile ? ${DOWNLOAD_CONCURRENCY.mobile} : ${DOWNLOAD_CONCURRENCY.desktop});
     }
     function transferRetryDelay(attempt) {
       return attempt * ${TRANSFER_RETRY_BASE_MS};
+    }
+    function uploadRetryDelay(attempt) {
+      // 移动网络抖动：在统一退避上叠加轻量 jitter，避免多分片同时重传
+      return transferRetryDelay(attempt) + Math.floor(Math.random() * 250);
+    }
+    function waitForOnline() {
+      return new Promise(function (resolve) {
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) { resolve(); return; }
+        var done = false;
+        function finish() {
+          if (done) return;
+          done = true;
+          window.removeEventListener('online', finish);
+          resolve();
+        }
+        window.addEventListener('online', finish);
+        setTimeout(finish, 15000);
+      });
+    }
+    function transferThrottle(fn, force) {
+      var last = 0;
+      return function () {
+        var now = Date.now();
+        if (!force && now - last < TRANSFER_PAINT_INTERVAL_MS) return;
+        last = now;
+        return fn.apply(null, arguments);
+      };
     }
 `;

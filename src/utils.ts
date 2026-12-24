@@ -15,11 +15,14 @@ export const CHUNK_THRESHOLD = 8 * 1024 * 1024;
 export const DOWNLOAD_PARALLEL_MIN = CHUNK_SIZE;
 export const DOWNLOAD_PARALLEL_CHUNK = CHUNK_SIZE;
 export const DOWNLOAD_PARALLEL_MAX = 128 * 1024 * 1024;
-/** 传输并发与重试策略（上传/下载共用，前端脚本统一注入） */
-export const UPLOAD_CONCURRENCY = 3;
+/** 传输并发与重试策略（前端脚本统一注入）：移动/慢网降低上传并发与进度 DOM 频率，避免抢占弱上行与主线程 */
+export const UPLOAD_CONCURRENCY = { slow: 1, mobile: 2, desktop: 3 } as const;
+export const UPLOAD_MAX_ATTEMPTS = { slow: 5, mobile: 4, desktop: 3 } as const;
 export const DOWNLOAD_CONCURRENCY = { slow: 2, mobile: 3, desktop: 4 } as const;
 export const TRANSFER_MAX_ATTEMPTS = 3;
 export const TRANSFER_RETRY_BASE_MS = 400;
+/** 进度 UI 最小刷新间隔（毫秒）：移动端降低 XHR progress 触发的布局/样式压力 */
+export const TRANSFER_PAINT_INTERVAL_MS = 200;
 /** 管理后台每页文件数（列表路由与分页模板共用） */
 export const ADMIN_PAGE_SIZE = 50;
 export const DEFAULT_MAX_SIZE = 300 * 1024 * 1024;

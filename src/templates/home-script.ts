@@ -182,7 +182,9 @@ const HOME_SCRIPT = `
       return (window.turnstile && window.turnstile.getResponse && window.turnstile.getResponse()) || '';
     }
 
-    function uploadOne(file, params, code, onProgress, reserved) {
+    function uploadOne(file, params, code, onProgress, reserved, attempt, maxAttempts) {
+      attempt = attempt || 0;
+      maxAttempts = maxAttempts || 1;
       return new Promise(function (resolve, reject) {
         var xhr = new XMLHttpRequest();
         xhr.open('POST', '/api/upload?' + queryOf(params) + '&code=' + encodeURIComponent(code || '') + (reserved ? '&reserved=1' : ''));
@@ -190,22 +192,42 @@ const HOME_SCRIPT = `
         xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
         var token = turnstileToken();
         if (token) xhr.setRequestHeader('X-Turnstile-Token', token);
-        xhr.upload.onprogress = function (e) { if (e.lengthComputable) onProgress(e.loaded, e.total); };
+        var report = transferThrottle(onProgress, false);
+        xhr.upload.onprogress = function (e) { if (e.lengthComputable) report(e.loaded, e.total); };
         xhr.onload = function () {
           var data = null;
           try { data = JSON.parse(xhr.responseText); } catch (err) { data = null; }
-          if (xhr.status >= 200 && xhr.status < 300 && data && data.code) resolve(data);
-          else reject(new Error((data && data.error) || ('上传失败（HTTP ' + xhr.status + '）')));
+          if (xhr.status >= 200 && xhr.status < 300 && data && data.code) {
+            onProgress(file.size, file.size);
+            resolve(data);
+            return;
+          }
+          var err = new Error((data && data.error) || ('上传失败（HTTP ' + xhr.status + '）'));
+          err.retryable = xhr.status >= 500 || xhr.status === 408;
+          reject(err);
         };
-        xhr.onerror = function () { reject(new Error('网络错误')); };
+        xhr.onerror = function () {
+          var err = new Error('网络错误');
+          err.retryable = true;
+          reject(err);
+        };
         xhr.send(file);
+      }).catch(function (e) {
+        if (attempt + 1 < maxAttempts && e && e.retryable) {
+          var next = attempt + 1;
+          onProgress(0, file.size);
+          return waitForOnline()
+            .then(function () { return new Promise(function (r) { setTimeout(r, uploadRetryDelay(next)); }); })
+            .then(function () { return uploadOne(file, params, code, onProgress, reserved, next, maxAttempts); });
+        }
+        throw e;
       });
     }
 
     // ---- 分片上传（大文件） ----
     // 超过阈值的文件切开逐片 PUT（分片序号 0 基），服务端把它们流进同一个 R2 multipart
     // 会话，complete 时合成一个对象 —— 仍然只有一个取件码
-    function putPart(s, file, n, attempt, onLoaded) {
+    function putPart(s, file, n, attempt, onLoaded, maxAttempts) {
       var start = n * s.chunk_size;
       var blob = file.slice(start, Math.min(start + s.chunk_size, file.size));
       return new Promise(function (resolve, reject) {
@@ -219,32 +241,46 @@ const HOME_SCRIPT = `
           if (xhr.status >= 200 && xhr.status < 300) { onLoaded(n, blob.size); resolve(); return; }
           var msg = '';
           try { msg = JSON.parse(xhr.responseText).error; } catch (err) { msg = ''; }
-          reject(new Error(msg || ('分片 ' + (n + 1) + ' 上传失败（HTTP ' + xhr.status + '）')));
+          var err = new Error(msg || ('分片 ' + (n + 1) + ' 上传失败（HTTP ' + xhr.status + '）'));
+          err.retryable = xhr.status >= 500 || xhr.status === 408;
+          reject(err);
         };
-        xhr.onerror = function () { reject(new Error('分片 ' + (n + 1) + ' 网络错误')); };
+        xhr.onerror = function () {
+          var err = new Error('分片 ' + (n + 1) + ' 网络错误');
+          err.retryable = true;
+          reject(err);
+        };
         xhr.send(blob);
       }).catch(function (e) {
-        // 弱网下只重传这一片，不用整个文件重来；重试次数/退避与下载共用传输策略
-        if (attempt + 1 < TRANSFER_MAX_ATTEMPTS) {
+        // 弱网/移动网络切换下只重传这一片：等待在线 + jitter 退避，避免多路同时打满上行
+        if (e && e.retryable !== false && attempt + 1 < (maxAttempts || 1)) {
           var next = attempt + 1;
-          return new Promise(function (resolve) { setTimeout(resolve, transferRetryDelay(next)); })
-            .then(function () { return putPart(s, file, n, next, onLoaded); });
+          onLoaded(n, 0);
+          return waitForOnline()
+            .then(function () { return new Promise(function (resolve) { setTimeout(resolve, uploadRetryDelay(next)); }); })
+            .then(function () { return putPart(s, file, n, next, onLoaded, maxAttempts); });
         }
         throw e;
       });
     }
 
-    // 3 路并发，进度是所有在飞片的字节之和（否则会来回跳）
+    // 设备感知分片池：移动/慢网更少并发、更长保护重试；进度 UI 按 TRANSFER_PAINT_INTERVAL_MS 节流
     function runPartPool(s, file, todo, base, onProgress) {
+      var net = transferNetwork();
+      var maxAttempts = uploadMaxAttempts(net);
       var queue = todo.slice();
       var live = {};
       var finished = 0;
       var bail = null;
+      var lastReport = 0;
       function partSize(n) {
         var start = n * s.chunk_size;
         return Math.min(start + s.chunk_size, file.size) - start;
       }
-      function report() {
+      function report(force) {
+        var now = Date.now();
+        if (!force && now - lastReport < TRANSFER_PAINT_INTERVAL_MS) return;
+        lastReport = now;
         var bytes = base;
         for (var k in live) bytes += live[k];
         onProgress(bytes, file.size, '分片 ' + finished + '/' + s.total_chunks);
@@ -252,24 +288,24 @@ const HOME_SCRIPT = `
       function onLoaded(n, bytes) {
         if (live[n] === bytes) return;
         live[n] = bytes;
-        report();
+        report(false);
       }
       function worker() {
         // 一片彻底失败后不再取新片：继续传只是白耗上行带宽
         if (bail || !queue.length) return Promise.resolve();
         var n = queue.shift();
-        return putPart(s, file, n, 0, onLoaded).then(function () {
+        return putPart(s, file, n, 0, onLoaded, maxAttempts).then(function () {
           live[n] = partSize(n);
           finished += 1;
-          report();
+          report(true);
           return worker();
         }, function (e) {
           if (!bail) bail = e;
         });
       }
-      report();
+      report(true);
       var workers = [];
-      var lanes = Math.min(UPLOAD_CONCURRENCY, queue.length);
+      var lanes = Math.min(uploadConcurrency(net), queue.length);
       for (var i = 0; i < lanes; i++) workers.push(worker());
       return Promise.all(workers).then(function () { if (bail) throw bail; });
     }
@@ -366,7 +402,8 @@ const HOME_SCRIPT = `
 
     function sendOne(file, params, code, onProgress, reserved) {
       if (file.size > CHUNK_THRESHOLD) return chunkUpload(file, params, code, onProgress, reserved);
-      return uploadOne(file, params, code, onProgress, reserved);
+      var net = transferNetwork();
+      return uploadOne(file, params, code, onProgress, reserved, 0, uploadMaxAttempts(net));
     }
 
     function handleUpload(e) {

@@ -396,7 +396,7 @@ cloudflare-FileBox/
 - **上传实现**：上传入口数据面直出并立即开始读请求体，与配置/限流/校验/取码并行；缺 `Content-Length` 返回 411；`<= 8MiB` 单请求在内存缓冲后写 R2，更大的单请求流式直写 R2。前端对 `> 8MiB` 文件自动走 R2 原生 multipart 分片（分片阈值与片大小均为 8MiB = 8 * 1024 * 1024 字节，etag 存 D1，complete 不再读回重写）
 - **响应与错误**：`respond.ts` 统一 json/html/compat 三种出口；业务错误 `HttpError`，未知异常掩码并记录
 - **下载实现**：`/api/download/:code` 从入口数据面直出（不经 Hono 路由与全局中间件），R2 流式返回 `ETag` / `Range` / `If-Range` 与 206；并行 Range 分段下载仅对 `> 8MiB 且 <= 128MiB` 的文件启用，`<= 8MiB` 或 `> 128MiB` 走原生单流。并行下载失败时：首段响应头未返回前自动回退原生下载；首段响应头已返回（已计数）后不再自动回退，仅提示手动重试以避免重复计数
-- **传输策略**：上传/下载共用同一 `TRANSFER_JS` 传输脚本（格式化/速率/网络档位/重试），单片/分段重试最多 3 次带退避；下载并发按 2G/3G=2、移动=3、桌面=4，`saveData` 走原生单流。
+- **传输策略**：上传/下载共用 `TRANSFER_JS`（格式化/速率/网络档位/重试/节流）。分片上传并发按 慢网或省流=1、移动=2、桌面=3；上传尝试次数为 慢网5、移动4、桌面3，失败时等待网络恢复在线并带 jitter 退避重试；上传进度 DOM 刷新节流为 200ms。下载并发按 2G/3G=2、移动=3、桌面=4，单片/分段重试最多 3 次，`saveData` 走原生单流。
 - **页面资源**：样式由 `layout.ts` 内联到 `<head>`（去掉同步外链阻塞）；首页脚本源码在 `templates/home-script.ts`，由 `npm run build:client`（esbuild）压缩生成 `home-script.min.ts`；`dev`/`deploy`/`build:pages` 已自动前置该步骤，内容哈希变更自动换 `?v=` URL 并 immutable 缓存
 - **测试**：`npm run smoke <域名>` 打真实地址 7 项，瞬时网络/网关错误自动重试（GET/HEAD 3 次、写请求 2 次），三类上传均使用 5 分钟短有效期；`scripts/browser-test.mjs` 端到端（幂等导航失败重试）
 - **取件码复用机制**：`fc_used_codes.expires_at` 预约 TTL（批量预占 30 分钟、单上传/adopt 6 小时；schema v6）；`claimCode` 原子排斥 `fc_files`/`fc_chunk_uploads` 同码并可回收过期无主预约，`releaseCode` 在删除/过期/取消后释放复用
