@@ -1,15 +1,17 @@
 /** 存储层：全部 R2 读写。不涉及 D1 与 HTTP。 */
 
-import { FILE_PREFIX, SESSION_PREFIX, sessionKey, thumbKey } from './utils';
+import { FILE_PREFIX, SESSION_PREFIX, THUMB_PREFIX, sessionKey, thumbKey } from './utils';
 
-/** 文本等小对象直接写入 */
-export async function putObject(
+type R2PutBody = string | ArrayBuffer | ArrayBufferView | Blob | ReadableStream | null;
+
+/** 写入文件主对象（文本整串、小文件缓冲、单请求流式共用同一存储入口） */
+export async function putFileObject(
   bucket: R2Bucket,
   key: string,
-  body: string,
+  body: R2PutBody,
   meta: { contentType: string; filename: string },
-): Promise<void> {
-  await bucket.put(key, body, {
+): Promise<R2Object> {
+  return bucket.put(key, body, {
     httpMetadata: { contentType: meta.contentType },
     customMetadata: { filename: meta.filename },
   });
@@ -112,26 +114,26 @@ export async function removeSessionRecord(bucket: R2Bucket, uploadId: string): P
   await bucket.delete(sessionKey(uploadId)).catch(() => {});
 }
 
-/** 列出全部会话登记对象（含上传时间，用于判断是否超时） */
-export async function listSessionRecords(bucket: R2Bucket): Promise<R2Object[]> {
+/** 按前缀 cursor 翻页列出对象，避免只扫首页漏掉字典序靠后的 key */
+async function listObjectsByPrefix(bucket: R2Bucket, prefix: string): Promise<R2Object[]> {
   const objects: R2Object[] = [];
   let cursor: string | undefined;
   do {
-    const listed = await bucket.list({ prefix: SESSION_PREFIX, cursor });
+    const listed = await bucket.list({ prefix, cursor });
     objects.push(...listed.objects);
     cursor = listed.truncated ? listed.cursor : undefined;
   } while (cursor);
   return objects;
 }
 
-/** 列出全部 file:* 对象（cursor 翻页，避免只扫首页漏掉字典序靠后的 key） */
-export async function listFileObjects(bucket: R2Bucket): Promise<R2Object[]> {
-  const objects: R2Object[] = [];
-  let cursor: string | undefined;
-  do {
-    const listed = await bucket.list({ prefix: FILE_PREFIX, cursor });
-    objects.push(...listed.objects);
-    cursor = listed.truncated ? listed.cursor : undefined;
-  } while (cursor);
-  return objects;
+export function listSessionRecords(bucket: R2Bucket): Promise<R2Object[]> {
+  return listObjectsByPrefix(bucket, SESSION_PREFIX);
+}
+
+export function listFileObjects(bucket: R2Bucket): Promise<R2Object[]> {
+  return listObjectsByPrefix(bucket, FILE_PREFIX);
+}
+
+export function listThumbObjects(bucket: R2Bucket): Promise<R2Object[]> {
+  return listObjectsByPrefix(bucket, THUMB_PREFIX);
 }

@@ -4,11 +4,10 @@
  */
 
 import type { Env } from './types';
-import { SCHEMA_VERSION, getSchemaVersion, initDB, cleanupRateLimits, takeExpiredFiles } from './db';
-import { cleanupOrphanObjects } from './files';
-import { cleanupOrphanSessions, cleanupStaleChunks, cleanupUnusedCodes } from './upload';
-import { RATE_WINDOW_MS, fileKey, thumbKey } from './utils';
-import { removeObjects } from './storage';
+import { SCHEMA_VERSION, getSchemaVersion, initDB, cleanupRateLimits, cleanupUsedCodes } from './db';
+import { cleanupOrphanObjects, purgeExpiredFiles } from './files';
+import { cleanupOrphanSessions, cleanupStaleChunks } from './upload';
+import { RATE_WINDOW_MS } from './utils';
 
 export interface MaintenanceReport {
   expiredFiles: number;
@@ -36,22 +35,16 @@ export async function runMaintenance(env: Env): Promise<MaintenanceReport> {
   // 建表失败时后续步骤都会失败，直接抛出让 Cron 记录；版本已就绪时跳过整轮 DDL
   if ((await getSchemaVersion(env.DB)) !== SCHEMA_VERSION) await initDB(env.DB);
 
-  const expired = await step(errors, 'expired', () => takeExpiredFiles(env.DB), []);
-  await step(
-    errors,
-    'expiredObjects',
-    () => removeObjects(env.FILE_STORE, expired.flatMap((f) => [fileKey(f.code), thumbKey(f.code)])),
-    undefined,
-  );
+  const expiredFiles = await step(errors, 'expired', () => purgeExpiredFiles(env), 0);
 
   const orphans = await step(errors, 'orphans', () => cleanupOrphanObjects(env), { scanned: 0, removed: 0 });
   const rateLimits = await step(errors, 'rateLimits', () => cleanupRateLimits(env.DB, RATE_WINDOW_MS), 0);
   const staleChunks = await step(errors, 'staleChunks', () => cleanupStaleChunks(env), 0);
   const orphanSessions = await step(errors, 'orphanSessions', () => cleanupOrphanSessions(env), 0);
-  const orphanCodes = await step(errors, 'orphanCodes', () => cleanupUnusedCodes(env), 0);
+  const orphanCodes = await step(errors, 'orphanCodes', () => cleanupUsedCodes(env.DB), 0);
 
   return {
-    expiredFiles: expired.length,
+    expiredFiles,
     r2Scanned: orphans.scanned,
     r2Removed: orphans.removed,
     rateLimits,

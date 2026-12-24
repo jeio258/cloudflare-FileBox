@@ -1,7 +1,14 @@
 /**
- * 传输进度公共脚本：体积格式化 + 速率采样。
+ * 传输进度与策略公共脚本：体积格式化、速率采样、网络档位、并发与重试参数。
  * 首页上传（/static/home.js）与取件页下载（内联脚本）共用同一份实现，避免两处各写一遍。
  */
+import {
+  DOWNLOAD_CONCURRENCY,
+  TRANSFER_MAX_ATTEMPTS,
+  TRANSFER_RETRY_BASE_MS,
+  UPLOAD_CONCURRENCY,
+} from '../utils';
+
 export const TRANSFER_JS = `
     function fmtBytes(n) {
       if (n >= 1073741824) return (n / 1073741824).toFixed(1) + ' GB';
@@ -24,5 +31,23 @@ export const TRANSFER_JS = `
         lastT = now; lastB = loaded;
         return ema > 0 ? fmtBytes(Math.round(ema)) + '/s' : '';
       };
+    }
+
+    var TRANSFER_MAX_ATTEMPTS = ${TRANSFER_MAX_ATTEMPTS};
+    var UPLOAD_CONCURRENCY = ${UPLOAD_CONCURRENCY};
+    function transferNetwork() {
+      var conn = navigator.connection || {};
+      return {
+        saveData: Boolean(conn.saveData),
+        slow: /(^|-)2g$|^3g$/.test(conn.effectiveType || ''),
+        mobile: (window.matchMedia && window.matchMedia('(max-width: 640px)').matches) ||
+          /Mobi|Android/i.test(navigator.userAgent || '')
+      };
+    }
+    function downloadConcurrency(net) {
+      return net.slow ? ${DOWNLOAD_CONCURRENCY.slow} : (net.mobile ? ${DOWNLOAD_CONCURRENCY.mobile} : ${DOWNLOAD_CONCURRENCY.desktop});
+    }
+    function transferRetryDelay(attempt) {
+      return attempt * ${TRANSFER_RETRY_BASE_MS};
     }
 `;

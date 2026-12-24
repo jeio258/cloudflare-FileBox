@@ -22,7 +22,7 @@ export async function assertTurnstile(
   if (!enabled || !turnstileConfigured(env)) return;
   if (await isAdminAuthedRequest(env, request)) return;
 
-  const token = (formToken ?? request.headers.get('x-turnstile-token') ?? '').trim();
+  const token = formToken?.trim() || (request.headers.get('x-turnstile-token') ?? '').trim();
   if (!token) throw new HttpError(403, MESSAGES.turnstileRequired);
 
   const form = new FormData();

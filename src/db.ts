@@ -116,20 +116,32 @@ const SCHEMA_STATEMENTS = [
 export async function initDB(db: D1Database): Promise<void> {
   for (const sql of SCHEMA_STATEMENTS) await db.prepare(sql).run();
 
-  // 列已存在时 SQLite 报 duplicate column，忽略即可
-  const migrate = (sql: string) => db.prepare(sql).run().catch(() => {});
-  await migrate('ALTER TABLE fc_files ADD COLUMN is_text INTEGER DEFAULT 0');
-  await migrate('ALTER TABLE fc_files ADD COLUMN has_thumb INTEGER DEFAULT 0');
-  await migrate("ALTER TABLE fc_chunk_uploads ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''");
-  await migrate('ALTER TABLE fc_chunk_uploads ADD COLUMN r2_upload_id TEXT');
-  await migrate(
-    "INSERT OR IGNORE INTO fc_state(key, value) SELECT 'admin_token', value FROM fc_settings WHERE key = 'admin_token'",
-  );
-  await migrate("DELETE FROM fc_settings WHERE key = 'admin_token'");
-  await migrate(
-    "INSERT OR IGNORE INTO fc_rate_limits(key, count, window_start) SELECT key, 1, CAST(json_extract(value, '$.windowStart') AS INTEGER) FROM fc_settings WHERE key LIKE '%ratelimit:%'",
-  );
-  await migrate("DELETE FROM fc_settings WHERE key LIKE 'login_ratelimit:%' OR key LIKE 'upload_ratelimit:%'");
+  // 列已存在时 SQLite 报 duplicate column，忽略即可；其它 DDL/迁移错误必须抛出，不能写入新版本号
+  const alter = async (sql: string) => {
+    try {
+      await db.prepare(sql).run();
+    } catch (e) {
+      if (!/duplicate column/i.test(String(e))) throw e;
+    }
+  };
+  await alter('ALTER TABLE fc_files ADD COLUMN is_text INTEGER DEFAULT 0');
+  await alter('ALTER TABLE fc_files ADD COLUMN has_thumb INTEGER DEFAULT 0');
+  await alter("ALTER TABLE fc_chunk_uploads ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''");
+  await alter('ALTER TABLE fc_chunk_uploads ADD COLUMN r2_upload_id TEXT');
+  await db
+    .prepare(
+      "INSERT OR IGNORE INTO fc_state(key, value) SELECT 'admin_token', value FROM fc_settings WHERE key = 'admin_token'",
+    )
+    .run();
+  await db.prepare("DELETE FROM fc_settings WHERE key = 'admin_token'").run();
+  await db
+    .prepare(
+      "INSERT OR IGNORE INTO fc_rate_limits(key, count, window_start) SELECT key, 1, CAST(json_extract(value, '$.windowStart') AS INTEGER) FROM fc_settings WHERE key LIKE '%ratelimit:%'",
+    )
+    .run();
+  await db
+    .prepare("DELETE FROM fc_settings WHERE key LIKE 'login_ratelimit:%' OR key LIKE 'upload_ratelimit:%'")
+    .run();
 
   await db
     .prepare('INSERT OR REPLACE INTO fc_settings(key, value) VALUES(?, ?)')
@@ -152,10 +164,32 @@ export async function getSchemaVersion(db: D1Database): Promise<number> {
 
 /** 惰性建表：当前 isolate 已确认版本一致则不再查库（入口与 Hono 路径共用） */
 let readySchemaVersion: number | null = null;
-export async function ensureSchema(db: D1Database): Promise<void> {
+async function ensureSchema(db: D1Database): Promise<void> {
   if (readySchemaVersion === SCHEMA_VERSION) return;
   if ((await getSchemaVersion(db)) !== SCHEMA_VERSION) await initDB(db);
   readySchemaVersion = SCHEMA_VERSION;
+}
+
+/** 惰性建表但失败不阻断请求：记录日志，后续查询会暴露具体错误 */
+export async function ensureSchemaSafe(db: D1Database): Promise<void> {
+  await ensureSchema(db).catch((e) => {
+    console.error(JSON.stringify({ event: 'schema_ensure_failed', error: String(e) }));
+  });
+}
+
+/** 原子抢维护锁：把 key 从旧值更新为当前时间，成功者才执行清理 */
+export async function claimMaintenanceLock(
+  db: D1Database,
+  key: string,
+  intervalMs: number,
+): Promise<boolean> {
+  const now = Date.now();
+  await db.prepare("INSERT OR IGNORE INTO fc_settings(key, value) VALUES(?1, '0')").bind(key).run();
+  const res = await db
+    .prepare('UPDATE fc_settings SET value = ?1 WHERE key = ?2 AND CAST(value AS INTEGER) <= ?3')
+    .bind(now, key, now - intervalMs)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
 }
 
 // ===================== 文件 =====================
@@ -285,16 +319,15 @@ export async function findExistingCodes(db: D1Database, codes: string[]): Promis
 // ===================== 取件码占用 =====================
 
 /**
- * 原子抢占取件码：单条语句同时排除占用表与未过期的真实文件记录，
+ * 原子抢占取件码：单条语句同时排除占用表与 fc_files 中任何同码记录（含待清理的过期行，
+ * 避免与 fc_files.code UNIQUE 冲突）。过期行由维护/删除路径清理并释放占用。
  * INSERT OR IGNORE 的 changes 即并发门闩。
  */
 export async function claimCode(db: D1Database, code: string): Promise<boolean> {
   const result = await db
     .prepare(
       `INSERT OR IGNORE INTO fc_used_codes(code)
-       SELECT ?1 WHERE NOT EXISTS (
-         SELECT 1 FROM fc_files WHERE code = ?1 AND datetime(expire_at) > datetime('now')
-       )`,
+       SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM fc_files WHERE code = ?1)`,
     )
     .bind(code)
     .run();
@@ -459,13 +492,18 @@ export async function deleteChunkTask(db: D1Database, uploadId: string): Promise
 export async function takeStaleChunkTasks(db: D1Database, olderThanMs: number): Promise<ChunkTask[]> {
   const cutoff = new Date(Date.now() - olderThanMs).toISOString();
   const rows = await db
-    .prepare('SELECT * FROM fc_chunk_uploads WHERE datetime(updated_at) <= datetime(?)')
+    .prepare(
+      "SELECT * FROM fc_chunk_uploads WHERE datetime(COALESCE(NULLIF(updated_at, ''), created_at)) <= datetime(?)",
+    )
     .bind(cutoff)
     .all<ChunkTaskRow>();
   const tasks = (rows.results ?? []).map(toChunkTask);
   if (!tasks.length) return tasks;
 
-  await db.prepare('DELETE FROM fc_chunk_uploads WHERE datetime(updated_at) <= datetime(?)').bind(cutoff).run();
+  await db
+    .prepare("DELETE FROM fc_chunk_uploads WHERE datetime(COALESCE(NULLIF(updated_at, ''), created_at)) <= datetime(?)")
+    .bind(cutoff)
+    .run();
   return tasks;
 }
 

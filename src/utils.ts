@@ -11,6 +11,17 @@
 export const CHUNK_SIZE = 8 * 1024 * 1024;
 /** 分片阈值：与单片大小一致，超过即走多连接分片，弱网下单连接不再拖住中等文件 */
 export const CHUNK_THRESHOLD = 8 * 1024 * 1024;
+/** 并行 Range 下载门槛与分块大小：与 CHUNK_SIZE 同源，上限独立避免浏览器内存峰值 */
+export const DOWNLOAD_PARALLEL_MIN = CHUNK_SIZE;
+export const DOWNLOAD_PARALLEL_CHUNK = CHUNK_SIZE;
+export const DOWNLOAD_PARALLEL_MAX = 128 * 1024 * 1024;
+/** 传输并发与重试策略（上传/下载共用，前端脚本统一注入） */
+export const UPLOAD_CONCURRENCY = 3;
+export const DOWNLOAD_CONCURRENCY = { slow: 2, mobile: 3, desktop: 4 } as const;
+export const TRANSFER_MAX_ATTEMPTS = 3;
+export const TRANSFER_RETRY_BASE_MS = 400;
+/** 管理后台每页文件数（列表路由与分页模板共用） */
+export const ADMIN_PAGE_SIZE = 50;
 export const DEFAULT_MAX_SIZE = 300 * 1024 * 1024;
 export const DEFAULT_EXPIRE_DAYS = 7;
 export const MAX_TEXT_BYTES = 512 * 1024;
@@ -57,7 +68,29 @@ export const MESSAGES = {
   notFound: '文件不存在或已过期',
   maxExceeded: '已达最大下载次数',
   thumbExists: '缩略图已存在',
+  thumbEmpty: '缩略图为空',
+  thumbTooLarge: '缩略图过大',
+  thumbNotWebp: '缩略图必须是 WEBP',
   rangeNotSatisfiable: '请求范围无效',
+  contentLengthRequired: '上传必须带 Content-Length（分块传输请改走分片接口）',
+  textEmpty: '文本内容不能为空',
+  textTooLong: (maxKb: number) => `文本过长，最大支持 ${maxKb}KB`,
+  invalidFileSize: '无效的文件大小',
+  chunkCountMismatch: (expected: number) => `分片数量应为 ${expected}`,
+  passwordRequired: '密码不能为空',
+  passwordWrong: '密码错误',
+  passwordUnconfigured:
+    '未配置管理员密码：请先运行 wrangler secret put ADMIN_PASSWORD 后用该密码登录；登录后可在后台或受保护的 /api/admin/password 设置新密码（写入 D1，Secret 移除后仍有效）',
+  currentPasswordWrong: '当前密码错误',
+  passwordTooShort: (min: number) => `新密码至少 ${min} 位`,
+  passwordNotSet: '当前未设置密码，请先登录或配置 Secret',
+  unauthorized: '未授权',
+  missingFileId: '缺少文件 ID',
+  fileMissing: '文件不存在',
+  quotaExceeded: (usedMb: number, limitMb: number) => `存储配额不足（已用 ${usedMb}MB / 上限 ${limitMb}MB）`,
+  codeCountRange: '数量需为 1 到 20 的整数',
+  codeRunFailed: '无法分配足够的连号取件码，请稍后重试',
+  operationFailed: '操作失败',
   internal: '服务器内部错误',
 } as const;
 
@@ -73,9 +106,11 @@ export const ADMIN_MIN_PASSWORD_LEN = 6;
 // ===================== R2 key =====================
 
 export const FILE_PREFIX = 'file:';
+export const THUMB_PREFIX = 'thumb:';
 export const fileKey = (code: string) => `${FILE_PREFIX}${code}`;
 export const stripFilePrefix = (key: string) => key.slice(FILE_PREFIX.length);
-export const thumbKey = (code: string) => `thumb:${code}`;
+export const thumbKey = (code: string) => `${THUMB_PREFIX}${code}`;
+export const stripThumbPrefix = (key: string) => key.slice(THUMB_PREFIX.length);
 
 /**
  * 分片会话登记对象：`session:{uploadId}` → JSON { r2UploadId, key, code }。

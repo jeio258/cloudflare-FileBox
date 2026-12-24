@@ -8,7 +8,7 @@
 
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import type { Env } from './types';
+import type { Env, FileFilters } from './types';
 import { MESSAGES, getBaseUrl, publicMessage, statusOf } from './utils';
 import { errorPage } from './templates/pages';
 
@@ -24,7 +24,30 @@ const CSP =
   "img-src 'self' https://t.alcy.cc https://q1.qlogo.cn https: data: blob:; " +
   "object-src 'none'; " +
   "frame-ancestors 'none';";
-export { CSP };
+
+export const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
+
+const BASELINE_HEADERS: Record<string, string> = {
+  'Referrer-Policy': 'no-referrer',
+  'Content-Security-Policy': CSP,
+  'X-Content-Type-Options': 'nosniff',
+};
+
+/** 统一补齐全站安全头：流式响应头可写时直接改，不再重建 Response */
+export function applyBaselineHeaders(headers: Headers): void {
+  for (const [k, v] of Object.entries(BASELINE_HEADERS)) headers.set(k, v);
+}
+
+/** 安全调度后台任务：有 executionCtx 走 waitUntil，否则退化为等待任务完成 */
+export async function deferTask(source: Ctx | ExecutionContext, task: Promise<unknown>): Promise<void> {
+  const safe = task.catch(() => {});
+  try {
+    if ('executionCtx' in source) source.executionCtx.waitUntil(safe);
+    else (source as ExecutionContext).waitUntil(safe);
+  } catch {
+    await safe;
+  }
+}
 
 const statusCode = (e: unknown, fallback = 500) => statusOf(e, fallback) as ContentfulStatusCode;
 
@@ -44,7 +67,17 @@ export const html =
     try {
       return await fn(c);
     } catch (e) {
-      return c.html(errorPage(publicMessage(e, '操作失败'), ''), statusCode(e));
+      return c.html(errorPage(publicMessage(e, MESSAGES.operationFailed), ''), statusCode(e));
+    }
+  };
+
+export const text =
+  (fn: (c: Ctx) => Promise<Response>) =>
+  async (c: Ctx): Promise<Response> => {
+    try {
+      return await fn(c);
+    } catch (e) {
+      return c.text(publicMessage(e, MESSAGES.internal), statusCode(e));
     }
   };
 
@@ -75,6 +108,14 @@ export const pathParam = (c: Ctx, name: string): string => (c.req.param(name) ??
 export const isHead = (c: Ctx): boolean => c.req.method === 'HEAD';
 
 export const baseUrlOf = (c: Ctx): string => getBaseUrl(new URL(c.req.url).origin, c.req.header('host'));
+
+/** 文件列表筛选参数解析（管理端页面与兼容 API 共用） */
+export const fileFilters = (c: Ctx): FileFilters => ({
+  keyword: (c.req.query('keyword') ?? '').trim(),
+  dateFrom: c.req.query('date_from') ?? '',
+  dateTo: c.req.query('date_to') ?? '',
+  sort: c.req.query('sort') ?? 'newest',
+});
 
 /** 私密内容禁止缓存 */
 export const noStore = (c: Ctx) => c.header('Cache-Control', 'no-store');

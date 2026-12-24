@@ -29,8 +29,27 @@ export type LoginResult =
   | { success: true; token: string }
   | { success: false; error: string; status: 401 | 429 };
 
-const NO_PASSWORD_HINT =
-  '未配置管理员密码：请运行 wrangler secret put ADMIN_PASSWORD，或通过 /api/admin/password 设置（存入 D1，部署后仍有效）';
+/** 管理会话状态：token + 过期时间统一存 fc_state.admin_token（JSON） */
+interface AdminTokenState {
+  token: string;
+  expiresAt: number;
+}
+
+function encodeAdminToken(token: string): string {
+  const state: AdminTokenState = { token, expiresAt: Date.now() + ADMIN_TOKEN_MAX_AGE * 1000 };
+  return JSON.stringify(state);
+}
+
+function decodeAdminToken(raw: string): AdminTokenState | null {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as Partial<AdminTokenState>;
+    if (typeof value.token !== 'string' || !value.token || !Number.isFinite(value.expiresAt)) return null;
+    return { token: value.token, expiresAt: value.expiresAt as number };
+  } catch {
+    return null;
+  }
+}
 
 /** 按密码值缓存哈希，避免每次登录重复 PBKDF2，同时避免密码轮换后命中旧值 */
 let cachedSecretHash: { password: string; hash: string } | null = null;
@@ -48,32 +67,42 @@ async function resolvePasswordHash(env: Env): Promise<string | null> {
 
 /** 是否已具备可登录的密码（供 /api/status 自检与部署排障） */
 export async function isAdminPasswordConfigured(env: Env): Promise<boolean> {
-  return (await resolvePasswordHash(env).catch(() => null)) !== null;
+  return Boolean(await resolvePasswordHash(env).catch(() => null));
 }
 
-/** 从请求头取管理员 token（Cookie 优先，回退 Bearer） */
-function adminTokenFromRequest(request: Request): string {
+/** 收集请求中的管理员 token 候选：Cookie 中所有非空值 + Authorization（Bearer 或裸 token） */
+function adminTokenCandidates(request: Request): string[] {
+  const candidates: string[] = [];
   const cookie = request.headers.get('cookie') ?? '';
   for (const part of cookie.split(';')) {
     const eq = part.indexOf('=');
     if (eq === -1) continue;
     if (part.slice(0, eq).trim() !== ADMIN_TOKEN_KEY) continue;
     const raw = part.slice(eq + 1).trim();
+    if (!raw) continue;
     try {
-      return decodeURIComponent(raw);
+      const decoded = decodeURIComponent(raw).trim();
+      if (decoded) candidates.push(decoded);
     } catch {
-      return raw;
+      candidates.push(raw);
     }
   }
-  return request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
+  const auth = (request.headers.get('authorization') ?? '').trim();
+  if (auth) {
+    const bearer = auth.replace(/^Bearer\s+/i, '').trim();
+    if (bearer) candidates.push(bearer);
+  }
+  return candidates;
 }
 
 /** 仅凭 Request 判断管理员会话（数据面与 Hono 路由共用，行为一致） */
 export async function isAdminAuthedRequest(env: Env, request: Request): Promise<boolean> {
-  const token = adminTokenFromRequest(request);
-  if (!token) return false;
+  const candidates = adminTokenCandidates(request);
+  if (!candidates.length) return false;
   try {
-    return timingSafeCompare(token, (await getState(env.DB, ADMIN_TOKEN_KEY)) ?? '');
+    const state = decodeAdminToken((await getState(env.DB, ADMIN_TOKEN_KEY)) ?? '');
+    if (!state || state.expiresAt <= Date.now()) return false;
+    return candidates.some((token) => timingSafeCompare(token, state.token));
   } catch {
     return false;
   }
@@ -86,7 +115,7 @@ export async function isAdminAuthed(c: Ctx, env: Env): Promise<boolean> {
 
 export async function login(c: Ctx, env: Env, inputPassword: string): Promise<LoginResult> {
   const expected = await resolvePasswordHash(env);
-  if (!expected) return { success: false, error: NO_PASSWORD_HINT, status: 401 };
+  if (!expected) return { success: false, error: MESSAGES.passwordUnconfigured, status: 401 };
 
   const ip = getClientIp(c.req.raw.headers) || 'unknown';
   if (!(await allowRate(env.DB, 'login', ip))) {
@@ -94,11 +123,11 @@ export async function login(c: Ctx, env: Env, inputPassword: string): Promise<Lo
   }
 
   if (!timingSafeCompare(await hashPassword(inputPassword), expected)) {
-    return { success: false, error: '密码错误', status: 401 };
+    return { success: false, error: MESSAGES.passwordWrong, status: 401 };
   }
 
   const token = crypto.randomUUID();
-  await setState(env.DB, ADMIN_TOKEN_KEY, token);
+  await setState(env.DB, ADMIN_TOKEN_KEY, encodeAdminToken(token));
   setCookie(c, ADMIN_TOKEN_KEY, token, {
     httpOnly: true,
     secure: true,
@@ -126,16 +155,16 @@ export async function changePassword(
   newPassword: string,
 ): Promise<void> {
   if (!newPassword || newPassword.length < ADMIN_MIN_PASSWORD_LEN) {
-    throw new HttpError(422, `新密码至少 ${ADMIN_MIN_PASSWORD_LEN} 位`);
+    throw new HttpError(422, MESSAGES.passwordTooShort(ADMIN_MIN_PASSWORD_LEN));
   }
 
   const expected = await resolvePasswordHash(env);
   if (expected) {
     if (!timingSafeCompare(await hashPassword(currentPassword), expected)) {
-      throw new HttpError(401, '当前密码错误');
+      throw new HttpError(401, MESSAGES.currentPasswordWrong);
     }
   } else if (!(await isAdminAuthed(c, env))) {
-    throw new HttpError(401, '当前未设置密码，请先登录或配置 Secret');
+    throw new HttpError(401, MESSAGES.passwordNotSet);
   }
 
   await setSetting(env.DB, CONFIG_KEYS.passwordHash, await hashPassword(newPassword));

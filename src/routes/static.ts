@@ -8,14 +8,14 @@ import type { Env } from '../types';
 import { STYLE } from '../templates/style';
 import { HOME_JS } from '../templates/home-script';
 import { cachedAsset } from '../cache';
+import { IMMUTABLE_CACHE } from '../respond';
 
-const IMMUTABLE = 'public, max-age=31536000, immutable';
 export function registerStaticRoutes(app: Hono<{ Bindings: Env }>): void {
 
   app.get('/static/style.css', (c) =>
     cachedAsset(c, async () =>
       new Response(STYLE, {
-        headers: { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': IMMUTABLE },
+        headers: { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': IMMUTABLE_CACHE },
       }),
     ),
   );
@@ -26,7 +26,7 @@ export function registerStaticRoutes(app: Hono<{ Bindings: Env }>): void {
       new Response(HOME_JS, {
         headers: {
           'Content-Type': 'application/javascript; charset=utf-8',
-          'Cache-Control': IMMUTABLE,
+          'Cache-Control': IMMUTABLE_CACHE,
           'X-Content-Type-Options': 'nosniff',
         },
       }),

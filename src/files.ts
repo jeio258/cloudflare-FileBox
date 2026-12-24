@@ -14,11 +14,52 @@ import {
   fileKey,
   parseByteRange,
   stripFilePrefix,
+  stripThumbPrefix,
   thumbKey,
 } from './utils';
 import { allowRate } from './rate';
-import { claimFirstDownload, deleteFileRecord, findExistingCodes, getFileByCode, incrementDownload, markFileThumb } from './db';
-import { listFileObjects, putThumbObject, readThumbObject, removeObject, removeObjects } from './storage';
+import {
+  claimFirstDownload,
+  deleteFileRecord,
+  findExistingCodes,
+  getFileByCode,
+  incrementDownload,
+  markFileThumb,
+  takeExpiredFiles,
+} from './db';
+import {
+  listFileObjects,
+  listThumbObjects,
+  putThumbObject,
+  readThumbObject,
+  removeObject,
+  removeObjects,
+} from './storage';
+
+/** 达查看上限的文本：标题遮蔽，避免正文被拒读而标题仍泄露 */
+export function displayFilename(file: {
+  isText: boolean;
+  maxDownloads: number;
+  downloadCount: number;
+  filename: string;
+}): string {
+  return file.isText && file.maxDownloads >= 0 && file.downloadCount >= file.maxDownloads ? '***' : file.filename;
+}
+
+/** 416 响应：Range 越界时统一附带 Content-Range 与 Accept-Ranges */
+export function rangeNotSatisfiableResponse(size: number): Response {
+  return new Response(null, {
+    status: 416,
+    headers: { 'Content-Range': `bytes */${size}`, 'Accept-Ranges': 'bytes' },
+  });
+}
+
+/** 缺失取件码按 IP 限流，防 4 位码暴力枚举（策略表见 utils.RATE_LIMITS.lookup） */
+export async function assertLookupAllowed(env: Env, clientIp?: string): Promise<void> {
+  if (clientIp && !(await allowRate(env.DB, 'lookup', clientIp))) {
+    throw new HttpError(429, RATE_LIMITS.lookup.message);
+  }
+}
 
 export type ShareLookup =
   | { status: 'ok'; file: FileRecord; obj: R2ObjectBody; range?: ByteRange }
@@ -57,10 +98,7 @@ export async function resolveShare(
 
   const file = await getFileByCode(env.DB, code);
   if (!file) {
-    // 失败查询按 IP 限流，防 4 位码暴力枚举（策略表见 utils.RATE_LIMITS.lookup）
-    if (opts.clientIp && !(await allowRate(env.DB, 'lookup', opts.clientIp))) {
-      throw new HttpError(429, RATE_LIMITS.lookup.message);
-    }
+    await assertLookupAllowed(env, opts.clientIp);
     return { status: 'notFound' };
   }
   if (opts.textOnly && !file.isText) return { status: 'notFound' };
@@ -158,20 +196,31 @@ export function buildDownloadResponse(
   return new Response(isHead ? null : obj.body, { status: 200, headers });
 }
 
+const artifactKeys = (code: string): string[] => [fileKey(code), thumbKey(code)];
+
 /** 删除文件：先删 R2（主对象 + 缩略图）再删 D1，避免孤儿 */
 export async function deleteStoredFile(env: Env, file: FileRecord): Promise<void> {
   try {
-    await removeObjects(env.FILE_STORE, [fileKey(file.code), thumbKey(file.code)]);
+    await removeObjects(env.FILE_STORE, artifactKeys(file.code));
   } finally {
     await deleteFileRecord(env.DB, file.id);
   }
 }
 
+/** 清理过期文件：取走 D1 过期记录后，批量删除 R2 主对象与缩略图 */
+export async function purgeExpiredFiles(env: Env): Promise<number> {
+  const expired = await takeExpiredFiles(env.DB);
+  if (expired.length) {
+    await removeObjects(env.FILE_STORE, expired.flatMap((f) => artifactKeys(f.code)));
+  }
+  return expired.length;
+}
+
 /** 保存浏览器端生成的缩略图（每文件仅一次，不可覆盖） */
 export async function saveThumb(env: Env, code: string, data: ArrayBuffer): Promise<void> {
   if (!code) throw new HttpError(422, MESSAGES.missingCode);
-  if (data.byteLength === 0) throw new HttpError(422, '缩略图为空');
-  if (data.byteLength > MAX_THUMB_BYTES) throw new HttpError(413, '缩略图过大');
+  if (data.byteLength === 0) throw new HttpError(422, MESSAGES.thumbEmpty);
+  if (data.byteLength > MAX_THUMB_BYTES) throw new HttpError(413, MESSAGES.thumbTooLarge);
 
   // 只接受真实 WEBP（浏览器端 canvas 输出）：避免任意字节被当作图片长期托管
   const head = new Uint8Array(data.slice(0, 12));
@@ -179,7 +228,7 @@ export async function saveThumb(env: Env, code: string, data: ArrayBuffer): Prom
     head.length === 12 &&
     String.fromCharCode(head[0], head[1], head[2], head[3]) === 'RIFF' &&
     String.fromCharCode(head[8], head[9], head[10], head[11]) === 'WEBP';
-  if (!isWebp) throw new HttpError(415, '缩略图必须是 WEBP');
+  if (!isWebp) throw new HttpError(415, MESSAGES.thumbNotWebp);
 
   const file = await getFileByCode(env.DB, code);
   if (!file) throw new HttpError(404, MESSAGES.notFound);
@@ -200,19 +249,25 @@ export async function readThumb(env: Env, code: string): Promise<R2ObjectBody | 
 }
 
 /**
- * 孤儿对象清理：R2 有、D1 无的 file:* 对象。
- * 宽限期内的对象可能是上传中（先写 R2 后写 D1），过早删除会静默丢数据。
+ * 孤儿对象清理：R2 有、D1 无的 file:* 与 thumb:* 对象。
+ * 宽限期内的对象可能是上传/缩略图写入中（先写 R2 后写 D1），过早删除会静默丢数据。
  */
 export async function cleanupOrphanObjects(env: Env): Promise<{ scanned: number; removed: number }> {
-  const objects = await listFileObjects(env.FILE_STORE);
-  if (!objects.length) return { scanned: 0, removed: 0 };
+  const [files, thumbs] = await Promise.all([listFileObjects(env.FILE_STORE), listThumbObjects(env.FILE_STORE)]);
+  if (!files.length && !thumbs.length) return { scanned: 0, removed: 0 };
 
-  const existing = await findExistingCodes(env.DB, objects.map((o) => stripFilePrefix(o.key)));
+  const codes = new Set<string>();
+  for (const obj of files) codes.add(stripFilePrefix(obj.key));
+  for (const obj of thumbs) codes.add(stripThumbPrefix(obj.key));
+  const existing = await findExistingCodes(env.DB, [...codes]);
   const now = Date.now();
-  const orphans = objects
-    .filter((o) => !existing.has(stripFilePrefix(o.key)) && now - o.uploaded.getTime() > ORPHAN_GRACE_MS)
-    .map((o) => o.key);
+  const isOrphan = (code: string, uploaded: Date) =>
+    !existing.has(code) && now - uploaded.getTime() > ORPHAN_GRACE_MS;
+  const orphans = [
+    ...files.filter((o) => isOrphan(stripFilePrefix(o.key), o.uploaded)).map((o) => o.key),
+    ...thumbs.filter((o) => isOrphan(stripThumbPrefix(o.key), o.uploaded)).map((o) => o.key),
+  ];
 
   if (orphans.length) await removeObjects(env.FILE_STORE, orphans);
-  return { scanned: objects.length, removed: orphans.length };
+  return { scanned: files.length + thumbs.length, removed: orphans.length };
 }

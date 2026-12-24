@@ -4,25 +4,24 @@
  */
 
 import type { Env } from './types';
-import { ensureSchema } from './db';
+import { ensureSchemaSafe } from './db';
 import { getConfig } from './config';
-import { buildDownloadResponse, resolveShare } from './files';
+import {
+  buildDownloadResponse,
+  rangeNotSatisfiableResponse,
+  resolveShare,
+} from './files';
 import { chunkPut, uploadFile } from './upload';
 import { MESSAGES, getClientIp, publicMessage, statusOf } from './utils';
-import { CSP } from './respond';
+import { applyBaselineHeaders, deferTask } from './respond';
 import { errorPage } from './templates/pages';
 
-const BASELINE_HEADERS: Record<string, string> = {
-  'Cache-Control': 'no-store',
-  'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy': CSP,
-  'Vary': 'Origin',
-};
-
-/** 统一补齐安全头；流式响应头可写时直接改，不再重建 Response */
+/** 统一补齐安全头与 API no-store；流式响应头可写时直接改，不再重建 Response */
 function withBaseline(res: Response): Response {
   const apply = (headers: Headers) => {
-    for (const [k, v] of Object.entries(BASELINE_HEADERS)) headers.set(k, v);
+    applyBaselineHeaders(headers);
+    headers.set('Vary', 'Origin');
+    if (!headers.has('Cache-Control')) headers.set('Cache-Control', 'no-store');
   };
   try {
     apply(res.headers);
@@ -45,13 +44,6 @@ function jsonResponse(data: unknown, status = 200): Response {
   });
 }
 
-/** 惰性建表不阻断请求：后续查询会暴露具体错误 */
-async function schemaReady(env: Env): Promise<void> {
-  await ensureSchema(env.DB).catch((e) => {
-    console.error(JSON.stringify({ event: 'schema_ensure_failed', error: String(e) }));
-  });
-}
-
 /** 匹配 /api/download/:code（单段路径）；不匹配返回 null 交给 Hono */
 export function matchDownloadCode(url: URL): string | null {
   const prefix = '/api/download/';
@@ -65,30 +57,27 @@ export function matchDownloadCode(url: URL): string | null {
   }
 }
 
-/** 匹配 PUT /api/upload/chunk/:upload_id/:index；不匹配返回 null 交给 Hono */
+/** 匹配 PUT /api/upload/chunk/:upload_id/:index（两段完整路径；非法序号交给 chunkPut 统一回 422）；不匹配交给 Hono */
 export function matchChunkPut(url: URL): { uploadId: string; index: number } | null {
   const prefix = '/api/upload/chunk/';
   if (!url.pathname.startsWith(prefix)) return null;
-  const rest = url.pathname.slice(prefix.length);
-  const segs = rest.split('/');
-  if (segs.length !== 2 || !segs[0] || !/^\d+$/.test(segs[1])) return null;
-  let uploadId = segs[0];
-  try {
-    uploadId = decodeURIComponent(uploadId);
-  } catch {
-    // 保留原值，后续按未找到处理
-  }
-  return { uploadId, index: Number(segs[1]) };
+  const segs = url.pathname.slice(prefix.length).split('/');
+  if (segs.length !== 2 || !segs[0] || !segs[1]) return null;
+  const decode = (v: string) => {
+    try {
+      return decodeURIComponent(v);
+    } catch {
+      return v;
+    }
+  };
+  const rawIndex = decode(segs[1]);
+  return { uploadId: decode(segs[0]), index: /^\d+$/.test(rawIndex) ? Number(rawIndex) : NaN };
 }
 
 /** 上传数据面：POST /api/upload（普通上传） */
-export async function handleUploadDataPlane(
-  request: Request,
-  env: Env,
-  ctx: ExecutionContext,
-): Promise<Response> {
+export async function handleUploadDataPlane(request: Request, env: Env): Promise<Response> {
   try {
-    await schemaReady(env);
+    await ensureSchemaSafe(env.DB);
     return withBaseline(jsonResponse(await uploadFile(env, request)));
   } catch (e) {
     const status = statusOf(e, 500);
@@ -100,12 +89,11 @@ export async function handleUploadDataPlane(
 export async function handleChunkPutDataPlane(
   request: Request,
   env: Env,
-  ctx: ExecutionContext,
   uploadId: string,
   index: number,
 ): Promise<Response> {
   try {
-    await schemaReady(env);
+    await ensureSchemaSafe(env.DB);
     return withBaseline(jsonResponse(await chunkPut(env, request, uploadId, index)));
   } catch (e) {
     const status = statusOf(e, 500);
@@ -122,7 +110,7 @@ export async function handleDownloadDataPlane(
   const isHead = request.method === 'HEAD';
 
   try {
-    await schemaReady(env);
+    await ensureSchemaSafe(env.DB);
 
     const lookup = await resolveShare(env, code, {
       count: true,
@@ -131,21 +119,12 @@ export async function handleDownloadDataPlane(
       rangeHeader: request.headers.get('range'),
       ifRange: request.headers.get('if-range'),
       defer: (task) => {
-        try {
-          ctx.waitUntil(task);
-        } catch {
-          task.catch(() => {});
-        }
+        void deferTask(ctx, task);
       },
     });
 
     if (lookup.status === 'rangeNotSatisfiable') {
-      return withBaseline(
-        new Response(null, {
-          status: 416,
-          headers: { 'Content-Range': `bytes */${lookup.file.size}`, 'Accept-Ranges': 'bytes' },
-        }),
-      );
+      return withBaseline(rangeNotSatisfiableResponse(lookup.file.size));
     }
 
     if (lookup.status === 'notFound' || lookup.status === 'maxExceeded') {

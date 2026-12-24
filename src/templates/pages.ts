@@ -1,5 +1,16 @@
 import type { FileRecord } from '../types';
-import { CHUNK_SIZE, MAX_TEXT_BYTES, escapeHtml, formatFileSize } from '../utils';
+import {
+  ADMIN_PAGE_SIZE,
+  CHUNK_SIZE,
+  DEFAULT_EXPIRE_DAYS,
+  DOWNLOAD_PARALLEL_CHUNK,
+  DOWNLOAD_PARALLEL_MAX,
+  DOWNLOAD_PARALLEL_MIN,
+  MAX_CONFIG_EXPIRE_DAYS,
+  MAX_TEXT_BYTES,
+  escapeHtml,
+  formatFileSize,
+} from '../utils';
 import { layout } from './layout';
 import { CODE_GROUPS_SCRIPT, HOME_JS } from './home-script';
 import { contentHash } from './hash';
@@ -119,7 +130,7 @@ interface HomeOptions {
 }
 
 export function homePage(opts: HomeOptions): string {
-  const days = opts.defaultExpireDays > 0 ? opts.defaultExpireDays : 7;
+  const days = opts.defaultExpireDays > 0 ? opts.defaultExpireDays : DEFAULT_EXPIRE_DAYS;
   const maxBytes = opts.maxFileSize > 0 ? opts.maxFileSize : opts.chunkThreshold;
 
   // ① 标题 + 管理入口 + 取件
@@ -181,7 +192,7 @@ ${codeBoxes({ groupId: 'fileCodeBoxes', hiddenId: 'fileCode', name: 'code' })}
         <input type="hidden" name="cf-turnstile-response" id="textTurnstileToken">
         <div class="input-group">
           <textarea name="text" id="textInput" class="input" placeholder="粘贴或输入要分享的文本内容…" required oninput="updateTextBytes(this)"></textarea>
-          <div class="progress-meta"><span id="textBytes">0 B</span><span>上限 512 KB</span></div>
+          <div class="progress-meta"><span id="textBytes">0 B</span><span>上限 ${MAX_TEXT_BYTES / 1024} KB</span></div>
         </div>
         <details class="extra">
           <summary>额外发件设置</summary>
@@ -243,7 +254,7 @@ ${codeBoxes({ groupId: 'pickupBoxes', hiddenId: 'pickupCode', name: 'code', auto
 function fileMeta(file: FileRecord): string {
   const expireDate = new Date(file.expireAt);
   const expireStr =
-    expireDate.getTime() - Date.now() > 365 * 86400000
+    expireDate.getTime() - Date.now() > MAX_CONFIG_EXPIRE_DAYS * 86400000
       ? '永久有效'
       : `过期: ${expireDate.toLocaleDateString('zh-CN')}`;
   const dlInfo =
@@ -360,16 +371,14 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
           var SIZE = ${inlineJson(file.size)};
           var NAME = ${inlineJson(file.filename)};
           var TYPE = ${inlineJson(file.mimeType || '')};
-          var MIN = 8 * 1024 * 1024;
-          var MAX = 128 * 1024 * 1024;
-          var CHUNK = 8 * 1024 * 1024;
+          var MIN = ${DOWNLOAD_PARALLEL_MIN};
+          var MAX = ${DOWNLOAD_PARALLEL_MAX};
+          var CHUNK = ${DOWNLOAD_PARALLEL_CHUNK};
           // 中等体积才启用并行分段：小文件单流已够快，超大文件避免浏览器内存压力
           if (SIZE <= MIN || SIZE > MAX) return;
-          var conn = navigator.connection || {};
-          if (conn.saveData) return;
-          var slow = /(^|-)2g$|^3g$/.test(conn.effectiveType || '');
-          var mobile = (window.matchMedia && window.matchMedia('(max-width: 640px)').matches) || /Mobi|Android/i.test(navigator.userAgent || '');
-          var CONCURRENCY = slow ? 2 : (mobile ? 3 : 4);
+          var net = transferNetwork();
+          if (net.saveData) return;
+          var CONCURRENCY = downloadConcurrency(net);
           var wrap = document.getElementById('dlProgress');
           var bar = document.getElementById('dlBar');
           var status = document.getElementById('dlStatus');
@@ -434,7 +443,9 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
                 return pump();
               }).catch(function (err) {
                 attempt += 1;
-                if (attempt < 3) return new Promise(function (r) { setTimeout(r, 400 * attempt); }).then(once);
+                if (attempt < TRANSFER_MAX_ATTEMPTS) {
+                  return new Promise(function (r) { setTimeout(r, transferRetryDelay(attempt)); }).then(once);
+                }
                 throw err;
               });
             }
@@ -571,7 +582,7 @@ export function adminPanel(
   storage?: { used: number; limit: number },
   wallpaperUrl = '',
 ): string {
-  const totalPages = Math.ceil(total / 50);
+  const totalPages = Math.ceil(total / ADMIN_PAGE_SIZE);
 
   const rows = files
     .map((f) => {
@@ -702,7 +713,7 @@ export function adminSettingsPage(o: SettingsInput, saved = false): string {
       </div>
       <div class="input-group">
         <label>默认有效期（天）</label>
-        <input type="number" name="defaultExpireDays" class="input" min="1" max="3650" value="${o.config.defaultExpireDays}">
+        <input type="number" name="defaultExpireDays" class="input" min="1" max="${MAX_CONFIG_EXPIRE_DAYS}" value="${o.config.defaultExpireDays}">
       </div>
       <div class="input-group">
         <label>全站总占用上限（MB）</label>

@@ -4,29 +4,16 @@
  */
 
 import type { Hono } from 'hono';
-import type { Env, FileFilters } from '../types';
+import type { Env } from '../types';
 import { getConfig, updateConfig } from '../config';
-import { getFileById, getStorageUsed, initDB, listFiles, takeExpiredFiles } from '../db';
+import { getFileById, getStorageUsed, initDB, listFiles } from '../db';
 import { isAdminAuthed, isAdminPasswordConfigured, login, logout } from '../auth';
-import { deleteStoredFile } from '../files';
-import { removeObjects } from '../storage';
-import { CHUNK_SIZE, fileKey, toInt } from '../utils';
+import { deleteStoredFile, purgeExpiredFiles } from '../files';
+import { ADMIN_PAGE_SIZE, CHUNK_SIZE, toInt } from '../utils';
 import { turnstileConfigured } from '../turnstile';
 import { adminLoginPage, adminPanel, adminSettingsPage } from '../templates/pages';
-import { json, noStore, type Ctx } from '../respond';
+import { fileFilters, json, noStore } from '../respond';
 import { purgeEdge } from '../cache';
-
-const FILTER_DEFAULTS: FileFilters = { keyword: '', dateFrom: '', dateTo: '', sort: 'newest' };
-const PAGE_SIZE = 50;
-
-function readFilters(c: Ctx): FileFilters {
-  return {
-    keyword: (c.req.query('keyword') ?? '').trim(),
-    dateFrom: c.req.query('date_from') ?? '',
-    dateTo: c.req.query('date_to') ?? '',
-    sort: c.req.query('sort') ?? FILTER_DEFAULTS.sort,
-  };
-}
 
 export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get('/admin', async (c) => {
@@ -35,8 +22,8 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
     if (!(await isAdminAuthed(c, c.env))) return c.html(adminLoginPage(undefined, config.wallpaperUrl));
 
     const page = Math.max(1, Number(c.req.query('page')) || 1);
-    const filters = readFilters(c);
-    const { files, total } = await listFiles(c.env.DB, page, PAGE_SIZE, filters);
+    const filters = fileFilters(c);
+    const { files, total } = await listFiles(c.env.DB, page, ADMIN_PAGE_SIZE, filters);
     const used = await getStorageUsed(c.env.DB).catch(() => 0);
     return c.html(
       adminPanel(files, total, page, filters, { used, limit: config.maxTotalStorage }, config.wallpaperUrl),
@@ -76,7 +63,7 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
     patch.wallpaperUrl = typeof body['wallpaperUrl'] === 'string' ? body['wallpaperUrl'] : '';
     await updateConfig(c.env, patch);
     // 首页被边缘缓存 30s，壁纸变动后立刻清掉，避免保存后仍看到旧背景
-    await purgeEdge(c, ['/', '/?send=1']).catch(() => {});
+    await purgeEdge(c, ['/']).catch(() => {});
     return c.redirect('/admin/settings?saved=1');
   });
 
@@ -108,8 +95,7 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
   // 手动清理过期文件（与 Cron 的过期处理同一条路径）
   app.post('/admin/cleanup', async (c) => {
     if (!(await isAdminAuthed(c, c.env))) return c.redirect('/admin');
-    const expired = await takeExpiredFiles(c.env.DB);
-    await removeObjects(c.env.FILE_STORE, expired.map((f) => fileKey(f.code)));
+    await purgeExpiredFiles(c.env);
     return c.redirect('/admin');
   });
 

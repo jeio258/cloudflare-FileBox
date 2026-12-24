@@ -7,7 +7,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 
 import type { Env } from './types';
-import { ensureSchema } from './db';
+import { ensureSchemaSafe } from './db';
 import { getConfig } from './config';
 import { runMaintenance } from './maintenance';
 import { errorPage } from './templates/pages';
@@ -16,7 +16,9 @@ import { registerPageRoutes } from './routes/pages';
 import { registerApiRoutes } from './routes/api';
 import { registerAdminRoutes } from './routes/admin';
 import compatApi from './routes/compat';
-import { CSP } from './respond';
+import { applyBaselineHeaders } from './respond';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { MESSAGES, publicMessage, statusOf } from './utils';
 import {
   handleChunkPutDataPlane,
   handleDownloadDataPlane,
@@ -35,10 +37,11 @@ app.use('*', async (c, next) => {
   await next();
 
   const applyHeaders = (headers: Headers) => {
-    // 私密内容与状态接口一律不缓存（页面另在各自路由设 no-store）
-    if (c.req.path.startsWith('/api/')) headers.set('Cache-Control', 'no-store');
-    headers.set('Referrer-Policy', 'no-referrer');
-    headers.set('Content-Security-Policy', CSP);
+    applyBaselineHeaders(headers);
+    // 私密内容与状态接口默认不缓存；已带 Cache-Control 的响应（如 immutable 缩略图）保留自身策略
+    if (c.req.path.startsWith('/api/') && !headers.has('Cache-Control')) {
+      headers.set('Cache-Control', 'no-store');
+    }
   };
 
   // 可写时直接改响应头，不重建 Response：重建会把流式响应体再包一层，
@@ -54,10 +57,38 @@ app.use('*', async (c, next) => {
 
 app.use('*', async (c, next) => {
   // 建表失败不阻断请求：后续查询会暴露具体错误，避免整站 500
-  await ensureSchema(c.env.DB).catch((e) => {
-    console.error(JSON.stringify({ event: 'schema_ensure_failed', error: String(e) }));
-  });
+  await ensureSchemaSafe(c.env.DB);
   await next();
+});
+
+// 未捕获异常统一兜底：记录日志，返回安全头齐全的安全响应
+app.onError((err, c) => {
+  console.error(
+    JSON.stringify({
+      event: 'unhandled_error',
+      method: c.req.method,
+      path: c.req.path,
+      error: String(err),
+    }),
+  );
+  const status = statusOf(err, 500) as ContentfulStatusCode;
+  let res: Response;
+  if (c.req.path.startsWith('/api/')) {
+    res = c.json({ error: publicMessage(err, MESSAGES.internal) }, status);
+    if (!res.headers.has('Cache-Control')) res.headers.set('Cache-Control', 'no-store');
+  } else {
+    res = c.html(errorPage(publicMessage(err, MESSAGES.operationFailed), '', ''), status);
+  }
+  try {
+    applyBaselineHeaders(res.headers);
+    res.headers.set('Vary', 'Origin');
+    return res;
+  } catch {
+    const headers = new Headers(res.headers);
+    applyBaselineHeaders(headers);
+    headers.set('Vary', 'Origin');
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+  }
 });
 
 // ===================== 路由装配 =====================
@@ -90,11 +121,11 @@ export default {
       if (code !== null) return handleDownloadDataPlane(request, env, ctx, code);
     }
     if (request.method === 'POST' && url.pathname === '/api/upload') {
-      return handleUploadDataPlane(request, env, ctx);
+      return handleUploadDataPlane(request, env);
     }
     if (request.method === 'PUT') {
       const chunk = matchChunkPut(url);
-      if (chunk) return handleChunkPutDataPlane(request, env, ctx, chunk.uploadId, chunk.index);
+      if (chunk) return handleChunkPutDataPlane(request, env, chunk.uploadId, chunk.index);
     }
     return app.fetch(request, env, ctx);
   },

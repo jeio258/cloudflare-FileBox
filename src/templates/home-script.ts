@@ -3,13 +3,15 @@
  * 运行期配置从 window.__fcb 读取，避免把阈值写死进可缓存的静态资源。
  */
 import { TRANSFER_JS } from './transfer';
+import { CHUNK_SIZE, CHUNK_THRESHOLD, DEFAULT_EXPIRE_DAYS, MAX_TEXT_BYTES, MAX_THUMB_BYTES } from '../utils';
 
 const HOME_SCRIPT = `
     ${TRANSFER_JS}
     var CFG = window.__fcb || {};
-    var CHUNK_THRESHOLD = CFG.chunkThreshold || 8388608;
-    var CHUNK_SIZE = CFG.chunkSize || 8388608;
-    var MAX_TEXT_BYTES = CFG.maxTextBytes || 524288;
+    var CHUNK_THRESHOLD = CFG.chunkThreshold || ${CHUNK_THRESHOLD};
+    var CHUNK_SIZE = CFG.chunkSize || ${CHUNK_SIZE};
+    var MAX_TEXT_BYTES = CFG.maxTextBytes || ${MAX_TEXT_BYTES};
+    var MAX_THUMB_BYTES = ${MAX_THUMB_BYTES};
     var pendingFiles = [];
     var SEND_LABEL = '发件并获取取件码';
 
@@ -22,7 +24,6 @@ const HOME_SCRIPT = `
       if (panel) panel.classList.add('active');
     }
 
-    // 与后端 utils.formatFileSize 完全一致（GB/MB/KB/B，>= 边界，一位小数）
     // ---- 文件选择：点击 / 拖拽 / 粘贴 ----
     // 上限由服务端写进 dropzone 的 data-max-bytes，前端写死数字会在后台改设置后失真
     function maxBytes() {
@@ -159,7 +160,7 @@ const HOME_SCRIPT = `
       var max = document.getElementById('fileMaxDownloads');
       return {
         expire_style: style ? style.value : 'day',
-        expire_value: value && value.value ? value.value : '7',
+        expire_value: value && value.value ? value.value : '${DEFAULT_EXPIRE_DAYS}',
         max_downloads: max && max.value ? max.value : '-1'
       };
     }
@@ -223,8 +224,12 @@ const HOME_SCRIPT = `
         xhr.onerror = function () { reject(new Error('分片 ' + (n + 1) + ' 网络错误')); };
         xhr.send(blob);
       }).catch(function (e) {
-        // 弱网下只重传这一片，不用整个文件重来
-        if (attempt < 2) return putPart(s, file, n, attempt + 1, onLoaded);
+        // 弱网下只重传这一片，不用整个文件重来；重试次数/退避与下载共用传输策略
+        if (attempt + 1 < TRANSFER_MAX_ATTEMPTS) {
+          var next = attempt + 1;
+          return new Promise(function (resolve) { setTimeout(resolve, transferRetryDelay(next)); })
+            .then(function () { return putPart(s, file, n, next, onLoaded); });
+        }
         throw e;
       });
     }
@@ -264,7 +269,7 @@ const HOME_SCRIPT = `
       }
       report();
       var workers = [];
-      var lanes = Math.min(3, queue.length);
+      var lanes = Math.min(UPLOAD_CONCURRENCY, queue.length);
       for (var i = 0; i < lanes; i++) workers.push(worker());
       return Promise.all(workers).then(function () { if (bail) throw bail; });
     }
@@ -280,9 +285,12 @@ const HOME_SCRIPT = `
 
     function chunkUpload(file, params, code, onProgress, reserved) {
       var handle = '';
+      var initHeaders = { 'Content-Type': 'application/json' };
+      var initToken = turnstileToken();
+      if (initToken) initHeaders['X-Turnstile-Token'] = initToken;
       return fetchJson('/api/upload/chunk/init', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: initHeaders,
         body: JSON.stringify({
           filename: file.name,
           size: file.size,
@@ -329,7 +337,7 @@ const HOME_SCRIPT = `
       });
     }
 
-    // 图片在浏览器端生成缩略图（≤128KB webp），失败不影响主上传
+    // 图片在浏览器端生成缩略图（≤${MAX_THUMB_BYTES / 1024}KB webp），失败不影响主上传
     function uploadThumb(file, code) {
       if (!/^image\\//.test(file.type || '')) return Promise.resolve();
       return new Promise(function (resolve) {
@@ -345,7 +353,7 @@ const HOME_SCRIPT = `
           canvas.getContext('2d').drawImage(img, 0, 0, w, h);
           URL.revokeObjectURL(url);
           canvas.toBlob(function (blob) {
-            if (!blob || blob.size > 128 * 1024) return resolve();
+            if (!blob || blob.size > MAX_THUMB_BYTES) return resolve();
             fetch('/api/thumb/' + encodeURIComponent(code), { method: 'POST', body: blob })
               .catch(function () {})
               .then(resolve);
@@ -461,7 +469,7 @@ const HOME_SCRIPT = `
       var bytes = el ? new TextEncoder().encode(el.value).length : 0;
       if (bytes > MAX_TEXT_BYTES) {
         e.preventDefault();
-        alert('文本过长，最大支持 512KB（当前 ' + fmtBytes(bytes) + '）');
+        alert('文本过长，最大支持 ' + (MAX_TEXT_BYTES / 1024) + 'KB（当前 ' + fmtBytes(bytes) + '）');
         return false;
       }
       var b = document.getElementById('textSubmitBtn');

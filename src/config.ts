@@ -25,14 +25,7 @@ export const CONFIG_KEYS = {
   passwordHash: 'admin_password_hash',
 } as const;
 
-const CONFIG_READ_KEYS = [
-  CONFIG_KEYS.maxSize,
-  CONFIG_KEYS.defaultExpireDays,
-  CONFIG_KEYS.openUpload,
-  CONFIG_KEYS.maxTotalStorage,
-  CONFIG_KEYS.turnstileEnabled,
-  CONFIG_KEYS.wallpaperUrl,
-];
+const CONFIG_READ_KEYS = Object.values(CONFIG_KEYS).filter((key) => key !== CONFIG_KEYS.passwordHash);
 
 /** 总占用上限的硬上限（10TB），防误配成天文数字 */
 const MAX_TOTAL_STORAGE = 10 * 1024 ** 4;
@@ -76,7 +69,7 @@ export async function getConfig(env: Env): Promise<RuntimeConfig> {
  * 壁纸 URL 归一化：只接受 http/https，超长或非法返回空串（回退默认随机图）。
  * 输出会直接嵌进 <style> 的 url("...") 里，故把引号、括号、反斜杠、尖括号等危险字符百分号编码。
  */
-export function normalizeWallpaperUrl(raw: string): string {
+function normalizeWallpaperUrl(raw: string): string {
   const input = raw.trim();
   if (!input || input.length > 500) return '';
   let url: URL;
@@ -137,5 +130,6 @@ export function configToApi(config: RuntimeConfig) {
     defaultExpireDays: String(config.defaultExpireDays),
     maxTotalStorage: String(config.maxTotalStorage),
     turnstileEnabled: config.turnstileEnabled ? '1' : '0',
+    wallpaperUrl: config.wallpaperUrl,
   };
 }

@@ -8,15 +8,13 @@ import type { Env } from '../types';
 import { getConfig } from '../config';
 import { getFileByCode } from '../db';
 import { assertUploadAllowed } from '../auth';
-import { readThumb, resolveShare, saveThumb } from '../files';
+import { assertLookupAllowed, displayFilename, readThumb, resolveShare, saveThumb } from '../files';
 import { allocateCodeRun, chunkAbort, chunkComplete, chunkInit, chunkStatus, uploadText } from '../upload';
 import { enforceRateFor } from '../rate';
 import { getClientIp, isValidCode, toInt } from '../utils';
 import { generateQRCodeGIF } from '../qr';
 import { cached } from '../cache';
-import { html, json, baseUrlOf, codeOf, isHead, pathParam, type Ctx } from '../respond';
-
-const IMMUTABLE = 'public, max-age=31536000, immutable';
+import { html, json, text, baseUrlOf, codeOf, isHead, pathParam, IMMUTABLE_CACHE } from '../respond';
 
 export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
   // 上传数据面（POST /api/upload、PUT /api/upload/chunk/:upload_id/:index）在入口分流，此处不再注册
@@ -56,7 +54,7 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
 
   app.get(
     '/api/text/:code',
-    json(async (c) => {
+    text(async (c) => {
       const lookup = await resolveShare(c.env, codeOf(c), {
         count: true,
         isHead: isHead(c),
@@ -74,13 +72,13 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
     '/api/info/:code',
     json(async (c) => {
       const file = await getFileByCode(c.env.DB, codeOf(c));
-      if (!file) return c.json({ error: 'not found' }, 404);
+      if (!file) {
+        await assertLookupAllowed(c.env, getClientIp(c.req.raw.headers));
+        return c.json({ error: 'not found' }, 404);
+      }
       return c.json({
         // 达查看上限后按下游口径遮蔽标题，避免正文被拒读而标题仍泄露
-        filename:
-          file.isText && file.maxDownloads >= 0 && file.downloadCount >= file.maxDownloads
-            ? '***'
-            : file.filename,
+        filename: displayFilename(file),
         size: file.size,
         download_count: file.downloadCount,
         max_downloads: file.maxDownloads,
@@ -98,7 +96,7 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
       // 页面显示宽度 110px，116 对应 scale 4，足够清晰且体积减半以上
       const gif = generateQRCodeGIF(`${baseUrlOf(c)}/r/${code}`, 116);
       return new Response(gif as unknown as BodyInit, {
-        headers: { 'Content-Type': 'image/gif', 'Cache-Control': IMMUTABLE },
+        headers: { 'Content-Type': 'image/gif' },
       });
     }),
   );
@@ -126,7 +124,7 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
     const obj = await readThumb(c.env, pathParam(c, 'code'));
     if (!obj) return new Response('Not Found', { status: 404 });
     return new Response(obj.body, {
-      headers: { 'Content-Type': 'image/webp', 'Cache-Control': IMMUTABLE, 'X-Content-Type-Options': 'nosniff' },
+      headers: { 'Content-Type': 'image/webp', 'Cache-Control': IMMUTABLE_CACHE, 'X-Content-Type-Options': 'nosniff' },
     });
   });
 }

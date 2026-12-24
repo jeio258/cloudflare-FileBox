@@ -6,8 +6,8 @@
 
 ## ✨ 功能
 
-- 📤 **上传文件** — 拖拽/粘贴/多选；获取 4 位纯数字取件码，存入 R2（超过 8MB 自动分片，上限后台可调，默认 300MB）
-- 🧩 **R2 原生分片** — 8MiB/片，3 路并发、单片重试、断点续传（status 跳过已传片）；对外仍是 `upload_id/total_chunks`
+- 📤 **上传文件** — 拖拽/粘贴/多选；获取 4 位纯数字取件码，存入 R2（超过 8MiB 自动分片，即 8 * 1024 * 1024 字节；上限后台可调，默认 300MB）
+- 🧩 **R2 原生分片** — 分片阈值与片大小均为 8MiB（8 * 1024 * 1024 字节），3 路并发、单片最多 3 次带退避重试、断点续传（status 跳过已传片）；对外仍是 `upload_id/total_chunks`
 - 🔢 **批量连号** — 多文件时服务端分配连号取件码（独立限流 3 次/分）
 - 🖼️ **图片缩略图** — 浏览器端生成 webp（≤128KB），取件页预览；每文件一次、删除/过期级联
 - 📝 **文本分享** — 粘贴文本即得取件码，页面内直接阅读
@@ -50,8 +50,8 @@ wrangler login
 #### 3. 克隆项目 & 安装依赖
 
 ```bash
-git clone https://github.com/jeio258/FileCodeBox-worker.git
-cd FileCodeBox-worker
+git clone https://github.com/jeio258/cloudflare-FileBox.git
+cd cloudflare-FileBox
 npm install
 ```
 
@@ -81,8 +81,9 @@ wrangler d1 create filecodebox-db
 }
 ```
 
-> 无需配置 `vars`：单文件上限、默认有效期、全站配额、游客上传、Turnstile 都在
-> **后台 → 系统设置** 里调整（存 D1，保存即生效，部署不会覆盖）。
+> 无需配置 `vars`：单文件上限、默认有效期、全站配额、游客上传、自定义壁纸、Turnstile 开关都在
+> **后台 → 系统设置** 里调整（存 D1，保存即生效，部署不会覆盖）。后台配置不再从 wrangler 变量读取运行配置；
+> 来自环境的只有 Secret 与绑定：`ADMIN_PASSWORD`、`TURNSTILE_SITE_KEY`、`TURNSTILE_SECRET`、`ORPHAN_SESSION_GRACE_MS`（以及 `DB`、`FILE_STORE` 绑定）。
 
 #### 6. 设置管理员密码（Secret，不写入配置）
 
@@ -91,13 +92,15 @@ wrangler secret put ADMIN_PASSWORD
 # 输入你的管理员密码
 ```
 
+> 首次登录必须先配置 `ADMIN_PASSWORD` Secret；登录后可在后台或通过受保护的 `POST /api/admin/password` 改密并写入 D1（D1 哈希作为 Secret 移除后的兜底）。未配置密码时该接口受保护，无法用于首次初始化。
+
 #### 7. 部署
 
 ```bash
 npm run deploy
 ```
 
-表结构由 Cron（每 30 分钟）幂等初始化，首次部署后无需手动建表；也可用管理员身份访问 `/api/init`。
+表结构初始化：请求级惰性 `ensureSchema`（按 `SCHEMA_VERSION` 检查，版本一致时跳过建表），Cron / Pages 维护入口也会在版本不一致时执行幂等 `initDB`，首次部署后无需手动建表；也可用管理员身份访问 `/api/init`。
 部署后访问 `/api/status` 确认生效配置与 `adminPasswordConfigured`。
 
 ---
@@ -149,8 +152,11 @@ Pages 项目 → **Settings → Bindings**，添加：
 | `DB` | D1 | `filecodebox-db` |
 | `FILE_STORE` | R2 | `filecodebox` |
 | `ADMIN_PASSWORD` | Secret | 你的管理员密码 |
+| `TURNSTILE_SITE_KEY` | 变量/Secret（可选） | Turnstile 站点键 |
+| `TURNSTILE_SECRET` | Secret（可选） | Turnstile 密钥 |
+| `ORPHAN_SESSION_GRACE_MS` | 变量（可选） | 孤儿分片会话宽限期（毫秒，默认 21600000） |
 
-> 绑定名必须是 `DB`、`FILE_STORE`、`ADMIN_PASSWORD`，不能改名。
+> 绑定名必须是 `DB`、`FILE_STORE`、`ADMIN_PASSWORD`（Turnstile 需同时配置 `TURNSTILE_SITE_KEY` 与 `TURNSTILE_SECRET`，并在后台开启开关后生效；未配置时自动放行），不能改名。
 
 #### 5. 部署
 
@@ -166,8 +172,8 @@ curl https://<你的项目>.pages.dev/api/status
 
 返回 `{"ok":true,"adminPasswordConfigured":true,...}` 即部署成功。
 
-首次访问会自动建表，无需手动初始化。
-定时清理（过期文件、孤儿对象、限流键、超时分片）已内置在 Pages 入口中，不需要额外部署定时任务。
+首次请求会惰性建表，Pages 维护入口也会按版本检查初始化，无需手动初始化。
+定时清理（过期文件、孤儿对象、限流键、超时分片、孤儿分片会话 `session:` 登记对象、无主占用码）已内置在 Pages 入口中，不需要额外部署定时任务。
 
 #### 7. 自定义域名
 
@@ -197,59 +203,68 @@ Pages 项目 → **Custom domains** → 添加你的域名（需 DNS 已托管�
 
 ### FileCodeBox 兼容 API（v2.1.0）
 
-兼容 [FileCodeBox API v2.1.0](https://fcb-docs.aiuo.net/api/)，统一响应格式 `{ code, msg, detail }`。
+兼容 [FileCodeBox API v2.1.0](https://fcb-docs.aiuo.net/api/)，挂载在 `/api`（示例路径均带 `/api` 前缀）。成功响应 `{ code, msg, detail }`；失败响应 `{ code, msg }`（不含 `detail`），HTTP 状态码与 `code` 一致。
 
 #### 分享接口（默认免登录，可配置关闭）
 
 ```bash
 # 上传文件
-curl -X POST "https://你的域名/share/file/?expire_value=1&expire_style=day" \
+curl -X POST "https://你的域名/api/share/file/?expire_value=1&expire_style=day" \
   -H "X-Filename: example.txt" \
   --data-binary @example.txt
 
 # 分享文本（表单）
-curl -X POST "https://你的域名/share/text/" \
+curl -X POST "https://你的域名/api/share/text/" \
   -F "text=要分享的内容" -F "expire_value=1" -F "expire_style=day"
 
 # 获取文件信息
-curl "https://你的域名/share/select/?code=1234"
+curl "https://你的域名/api/share/select/?code=1234"
 
 # 下载文件
-curl "https://你的域名/share/download?code=1234"
+curl "https://你的域名/api/share/download?code=1234"
 ```
 
 **expire_style** 支持：`day` / `hour` / `minute` / `count`（限下载次数）/ `forever`
 
+配置字段（`/api/admin/config/get` 与 `/api/admin/config/update` 读写一致）：`openUpload`（`"1"`/`"0"`）、`maxFileSize`（字节字符串）、`defaultExpireDays`（天数字符串）、`maxTotalStorage`（字节字符串，`"0"` 不限制）、`turnstileEnabled`（`"1"`/`"0"`，需同时配置 Turnstile 两个键且后台开关开启后生效，未配置时自动放行）、`wallpaperUrl`（壁纸 URL，空串恢复默认随机图，非 http/https 或超长会被忽略）。
+
 #### 管理接口（需 Bearer token）
 
 ```bash
-# 登录获取 token（JSON 响应）
-curl -X POST "https://你的域名/admin/login" \
+# 登录获取 token（兼容 API JSON 登录；Web 表单登录为 POST /admin/login）
+curl -X POST "https://你的域名/api/admin/login" \
   -H "Content-Type: application/json" \
   -d '{"password":"你的密码"}'
-# 返回 { code: 200, msg: "success", detail: { token: "xxx", token_type: "Bearer" } }
+# 成功返回 { code: 200, msg: "success", detail: { token: "xxx", token_type: "Bearer" } }
+# 失败返回 { code: <status>, msg: "错误信息" }（不含 detail）
 
 # 仪表盘
-curl "https://你的域名/admin/dashboard" \
+curl "https://你的域名/api/admin/dashboard" \
   -H "Authorization: Bearer <token>"
 
 # 文件列表（分页 + 关键词搜索）
-curl "https://你的域名/admin/file/list?page=1&size=10&keyword=xxx" \
+curl "https://你的域名/api/admin/file/list?page=1&size=10&keyword=xxx" \
   -H "Authorization: Bearer <token>"
 
 # 删除文件
-curl -X DELETE "https://你的域名/admin/file/delete?id=123" \
+curl -X DELETE "https://你的域名/api/admin/file/delete?id=123" \
   -H "Authorization: Bearer <token>"
 
 # 获取配置
-curl "https://你的域名/admin/config/get" \
+curl "https://你的域名/api/admin/config/get" \
   -H "Authorization: Bearer <token>"
 
 # 更新配置（PATCH）
-curl -X PATCH "https://你的域名/admin/config/update" \
+curl -X PATCH "https://你的域名/api/admin/config/update" \
   -H "Authorization: Bearer <token>" \
   -H "Content-Type: application/json" \
-  -d '{"openUpload":"1","maxFileSize":"314572800","defaultExpireDays":"7"}'
+  -d '{"openUpload":"1","maxFileSize":"314572800","defaultExpireDays":"7","maxTotalStorage":"1073741824","turnstileEnabled":"0","wallpaperUrl":"https://example.com/bg.jpg"}'
+
+# 修改管理员密码（需管理员会话/Bearer token 与当前密码）
+curl -X POST "https://你的域名/api/admin/password" \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"current_password":"当前密码","new_password":"新密码"}'
 ```
 
 ---
@@ -262,7 +277,7 @@ curl -X PATCH "https://你的域名/admin/config/update" \
 | GET | `/r/:code` | 取件页（文件详情/文本查看）|
 | GET | `/api/status` | 运行状态（公开：生效配置 + 密码是否就绪）|
 | POST | `/api/upload` | 文件上传（XHR，返回 JSON `{code, filename, size}`）|
-| POST | `/api/upload/text` | 文本上传（表单，返回 HTML 结果页）|
+| POST | `/api/upload/text` | 文本上传（表单，成功后 303 重定向到 `/r/:code`，PRG）|
 | POST | `/api/upload/chunk/init` | 分片上传初始化（JSON）|
 | PUT | `/api/upload/chunk/:upload_id/:index` | 上传单个分片（原始字节）|
 | GET | `/api/upload/chunk/status/:upload_id` | 已上传分片（断点续传）|
@@ -278,7 +293,7 @@ curl -X PATCH "https://你的域名/admin/config/update" \
 | POST | `/admin/cleanup` | 手动清理过期文件 |
 | GET | `/api/init` | 初始化数据库表（需管理员）|
 
-> **注意**：浏览器登录走 `POST /admin/login`（表单），程序调用走 `POST /api/admin/login`（JSON，返回 Bearer token）；两者共享同一密码与限流。
+> **注意**：`POST /admin/login` 是 Web 表单登录（302 重定向），程序调用的 JSON 登录走 `POST /api/admin/login`（返回 Bearer token）；两者共享同一密码与限流。
 
 ---
 
@@ -298,11 +313,18 @@ curl -X PATCH "https://你的域名/admin/config/update" \
 "triggers": { "crons": ["*/30 * * * *"] }
 ```
 
+维护项包括：过期文件、孤儿 R2 对象、限流键、超时分片任务、孤儿分片会话（R2 `session:` 登记对象）与无主占用码（`fc_used_codes`）清理。
+
 ## ⚙️ 环境变量
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `ADMIN_PASSWORD` | - | 管理员密码（**Secret**，`wrangler secret put` 设置） |
+| `ADMIN_PASSWORD` | - | 管理员密码（**Secret**，`wrangler secret put` 设置）；首次登录必须先配置 |
+| `TURNSTILE_SITE_KEY` | - | Turnstile 站点键（前端渲染）；需与 `TURNSTILE_SECRET` 同时配置，并在后台开关开启后生效；未配置时自动放行 |
+| `TURNSTILE_SECRET` | - | Turnstile 密钥（服务端校验）；与 `TURNSTILE_SITE_KEY` 成对配置 |
+| `ORPHAN_SESSION_GRACE_MS` | `21600000`（6 小时） | 孤儿分片会话（R2 `session:` 登记对象）宽限期（毫秒） |
+
+> Turnstile 需同时配置 `TURNSTILE_SITE_KEY` 与 `TURNSTILE_SECRET`，并在后台开启 Turnstile 开关后生效；未配置时自动放行，不影响上传。
 
 ### 配置优先级（重要）
 
@@ -310,15 +332,17 @@ curl -X PATCH "https://你的域名/admin/config/update" \
 D1 fc_settings（后台可改，部署不丢）  >  代码内置默认
 ```
 
+- 运行配置（单文件上限 / 默认有效期 / 全站配额 / 自定义壁纸 / 游客开关 / Turnstile 开关）只从 D1 `fc_settings` 读取，不再从 wrangler 变量读取；仅 Secret 与绑定来自环境。
 - `wrangler deploy` **会以 `wrangler.jsonc` 为唯一来源覆盖普通变量**，控制台手动添加的明文变量会被清除；只有 `wrangler secret put` 的 Secret 不受影响。
 - 因此：`ADMIN_PASSWORD` 用 Secret；单文件上限 / 默认有效期 / 全站配额 / 自定义壁纸 / 游客开关 / Turnstile 全部在 **后台 → 系统设置** 修改（存 D1），部署不会回退。
-- 密码兜底：Secret 缺失时使用 D1 中 `admin_password_hash`（`POST /api/admin/password` 写入），避免部署后无法登录。
+- 密码流程：首次登录必须先配置 `ADMIN_PASSWORD` Secret；登录后可在后台或通过受保护的 `POST /api/admin/password` 改密并写入 D1（`admin_password_hash`），D1 哈希作为 Secret 移除后的兜底。未配置密码时该接口同样受保护（需已登录管理员会话），无法用于首次初始化全新实例。
+- 管理会话：Cookie 与 Bearer token 统一为 24 小时过期（状态存 D1 `fc_state.admin_token`），登出/改密立即失效。
 - 部署后访问 `GET /api/status` 可立即确认 `adminPasswordConfigured` 与生效配置。
 
 ## 📁 项目结构
 
 ```
-FileCodeBox-worker/
+cloudflare-FileBox/
 ├── src/
 │   ├── index.ts               # 入口：中间件、惰性建表、路由装配、Cron
 │   ├── types.ts               # 领域模型 / DB 行 / Env
@@ -333,6 +357,8 @@ FileCodeBox-worker/
 │   ├── files.ts               # 读取域：取件解析/下载响应/删除/缩略图/孤儿清理
 │   ├── upload.ts              # 写入域：普通/文本/分片上传与超时回收
 │   ├── maintenance.ts         # Cron 编排（唯一维护入口）
+│   ├── dataplane.ts           # 入口传输数据面（下载/普通上传/分片 PUT 直通）
+│   ├── cache.ts               # 边缘缓存清理与请求级缓存
 │   ├── respond.ts             # 响应层：json/html/compat 三种出口 + 参数提取
 │   ├── qr.ts                  # 二维码
 │   ├── routes/
@@ -344,7 +370,10 @@ FileCodeBox-worker/
 │   └── templates/
 │       ├── layout.ts          # HTML 布局
 │       ├── style.ts           # zinc 设计系统 CSS（随机图背景）
-│       └── pages.ts           # 页面模板
+│       ├── pages.ts           # 页面模板
+│       ├── home-script.ts     # 首页上传/取件脚本
+│       ├── transfer.ts        # 传输进度/速度脚本片段
+│       └── hash.ts            # 前端哈希/校验脚本
 ├── entries/
 │   └── pages.ts               # Pages 入口
 ├── scripts/
@@ -362,13 +391,14 @@ FileCodeBox-worker/
 - **分层单向依赖**：`utils` → `db`/`storage` → `config`/`expire` → `files`/`upload` → `auth` → `respond` → `routes/*` → `index`。路由只做参数与响应转换，业务逻辑单一实现
 - **命名边界**：数据库行为 snake_case（仅 `db.ts` 内），对外一律 camelCase 领域模型；线缆字段维持既有契约
 - **配置单一来源**：上限/有效期/配额/开关只存 D1 设置（后台可改），代码内置默认值兜底；不再读取部署变量
-- **上传实现**：普通上传零拷贝（请求体直接交给 R2，字节不过 JS，缺 `Content-Length` 返回 411）；超过 8MB 走 R2 原生 multipart 分片（8MiB/片，etag 存 D1，complete 不再读回重写）
+- **上传实现**：上传入口数据面直出并立即开始读请求体，与配置/限流/校验/取码并行；缺 `Content-Length` 返回 411；`<= 8MiB` 单请求在内存缓冲后写 R2，更大的单请求流式直写 R2。前端对 `> 8MiB` 文件自动走 R2 原生 multipart 分片（分片阈值与片大小均为 8MiB = 8 * 1024 * 1024 字节，etag 存 D1，complete 不再读回重写）
 - **响应与错误**：`respond.ts` 统一 json/html/compat 三种出口；业务错误 `HttpError`，未知异常掩码并记录
-- **下载实现**：`/api/download/:code` 从入口数据面直出（不经 Hono 路由与全局中间件），R2 流式返回 `ETag` / `Range` / `If-Range` 与 206；8–128MB 文件前端并行 Range 分段下载，失败回退原生
+- **下载实现**：`/api/download/:code` 从入口数据面直出（不经 Hono 路由与全局中间件），R2 流式返回 `ETag` / `Range` / `If-Range` 与 206；并行 Range 分段下载仅对 `> 8MiB 且 <= 128MiB` 的文件启用，`<= 8MiB` 或 `> 128MiB` 走原生单流。并行下载失败时：首段响应头未返回前自动回退原生下载；首段响应头已返回（已计数）后不再自动回退，仅提示手动重试以避免重复计数
+- **传输策略**：上传/下载共用同一 `TRANSFER_JS` 传输脚本（格式化/速率/网络档位/重试），单片/分段重试最多 3 次带退避；下载并发按 2G/3G=2、移动=3、桌面=4，`saveData` 走原生单流。
 - **测试**：`npm run smoke <域名>` 打真实地址 7 项；`scripts/browser-test.mjs` 端到端
 - **取件码复用机制**：原子抢占（`claimCode`）+ 删除/过期/取消后 `releaseCode` 释放，可循环使用
 - **下载计数**：`incrementDownload` 原子更新，避免并发超限；HEAD 不计数
-- **过期清理**：Cron 每 30 分钟清理过期文件、孤儿 R2 对象、限流键、超时分片任务
+- **过期清理**：Cron 每 30 分钟清理过期文件、孤儿 R2 对象、限流键、超时分片任务、孤儿分片会话（R2 `session:` 登记对象）与无主占用码（`fc_used_codes`）；Pages 入口内置同一维护逻辑（请求触发 + D1 抢锁）
 
 ## 🔧 技术栈
 
