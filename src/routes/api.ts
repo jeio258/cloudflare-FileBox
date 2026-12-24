@@ -6,12 +6,13 @@
 import type { Hono } from 'hono';
 import type { Env } from '../types';
 import { getConfig } from '../config';
+import { readRequestBytes } from '../body';
 import { getFileByCode } from '../db';
 import { assertUploadAllowed } from '../auth';
 import { assertLookupAllowed, displayFilename, readThumb, resolveShare, saveThumb } from '../files';
 import { allocateCodeRun, chunkAbort, chunkComplete, chunkInit, chunkStatus, uploadText } from '../upload';
 import { enforceRateFor } from '../rate';
-import { getClientIp, isValidCode, toInt } from '../utils';
+import { MAX_THUMB_BYTES, MESSAGES, getClientIp, isValidCode, toInt } from '../utils';
 import { generateQRCodeGIF } from '../qr';
 import { cached } from '../cache';
 import { html, json, text, baseUrlOf, codeOf, isHead, pathParam, IMMUTABLE_CACHE } from '../respond';
@@ -40,7 +41,13 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
     '/api/upload/chunk/status/:upload_id',
     json(async (c) => {
       const r = await chunkStatus(c.env, pathParam(c, 'upload_id'));
-      return c.json({ upload_id: r.uploadId, code: r.code, total_chunks: r.totalChunks, received: r.received });
+      return c.json({
+        upload_id: r.uploadId,
+        code: r.code,
+        chunk_size: r.chunkSize,
+        total_chunks: r.totalChunks,
+        received: r.received,
+      });
     }),
   );
   app.post(
@@ -114,17 +121,22 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
   app.post(
     '/api/thumb/:code',
     json(async (c) => {
-      const data = await c.req.arrayBuffer();
+      const data = await readRequestBytes(c.req.raw, MAX_THUMB_BYTES, MESSAGES.thumbTooLarge);
       await saveThumb(c.env, pathParam(c, 'code'), data);
       return c.json({ ok: true });
     }),
   );
 
   app.get('/api/thumb/:code', async (c) => {
-    const obj = await readThumb(c.env, pathParam(c, 'code'));
-    if (!obj) return new Response('Not Found', { status: 404 });
-    return new Response(obj.body, {
-      headers: { 'Content-Type': 'image/webp', 'Cache-Control': IMMUTABLE_CACHE, 'X-Content-Type-Options': 'nosniff' },
-    });
+    try {
+      const obj = await readThumb(c.env, pathParam(c, 'code'));
+      if (!obj) return new Response('Not Found', { status: 404 });
+      return new Response(obj.body, {
+        headers: { 'Content-Type': 'image/webp', 'Cache-Control': IMMUTABLE_CACHE, 'X-Content-Type-Options': 'nosniff' },
+      });
+    } catch (e) {
+      console.error(JSON.stringify({ event: 'thumb_read_failed', error: String(e) }));
+      return new Response('Internal Error', { status: 500 });
+    }
   });
 }

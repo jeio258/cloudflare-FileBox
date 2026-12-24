@@ -3,7 +3,14 @@
  * 运行期配置从 window.__fcb 读取，避免把阈值写死进可缓存的静态资源。
  */
 import { TRANSFER_JS } from './transfer';
-import { CHUNK_SIZE, CHUNK_THRESHOLD, DEFAULT_EXPIRE_DAYS, MAX_TEXT_BYTES, MAX_THUMB_BYTES } from '../utils';
+import {
+  CHUNK_SIZE,
+  CHUNK_STALE_MS,
+  CHUNK_THRESHOLD,
+  DEFAULT_EXPIRE_DAYS,
+  MAX_TEXT_BYTES,
+  MAX_THUMB_BYTES,
+} from '../utils';
 
 const HOME_SCRIPT = `
     ${TRANSFER_JS}
@@ -12,6 +19,7 @@ const HOME_SCRIPT = `
     var CHUNK_SIZE = CFG.chunkSize || ${CHUNK_SIZE};
     var MAX_TEXT_BYTES = CFG.maxTextBytes || ${MAX_TEXT_BYTES};
     var MAX_THUMB_BYTES = ${MAX_THUMB_BYTES};
+    var PENDING_TTL_MS = ${CHUNK_STALE_MS};
     var pendingFiles = [];
     var SEND_LABEL = '发件并获取取件码';
 
@@ -170,97 +178,127 @@ const HOME_SCRIPT = `
     }
 
     function fetchJson(url, init) {
-      return fetch(url, init).then(function (r) {
-        return r.json().catch(function () { return null; }).then(function (j) {
-          if (r.ok && j) return j;
-          throw new Error((j && (j.error || j.msg)) || ('请求失败（HTTP ' + r.status + '）'));
+      return fetch(url, init)
+        .catch(function () {
+          var e = new Error('网络错误');
+          e.retryable = true;
+          throw e;
+        })
+        .then(function (r) {
+          return r.json().catch(function () { return null; }).then(function (j) {
+            if (r.ok && j) return j;
+            var e = new Error((j && (j.error || j.msg)) || ('请求失败（HTTP ' + r.status + '）'));
+            e.status = r.status;
+            e.retryable = r.status >= 500 || r.status === 408;
+            throw e;
+          });
         });
-      });
     }
 
     function turnstileToken() {
       return (window.turnstile && window.turnstile.getResponse && window.turnstile.getResponse()) || '';
     }
 
-    function uploadOne(file, params, code, onProgress, reserved, attempt, maxAttempts) {
-      attempt = attempt || 0;
-      maxAttempts = maxAttempts || 1;
-      return new Promise(function (resolve, reject) {
-        var xhr = new XMLHttpRequest();
-        xhr.open('POST', '/api/upload?' + queryOf(params) + '&code=' + encodeURIComponent(code || '') + (reserved ? '&reserved=1' : ''));
-        xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
-        xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
-        var token = turnstileToken();
-        if (token) xhr.setRequestHeader('X-Turnstile-Token', token);
-        var report = transferThrottle(onProgress, false);
-        xhr.upload.onprogress = function (e) { if (e.lengthComputable) report(e.loaded, e.total); };
-        xhr.onload = function () {
-          var data = null;
-          try { data = JSON.parse(xhr.responseText); } catch (err) { data = null; }
-          if (xhr.status >= 200 && xhr.status < 300 && data && data.code) {
-            onProgress(file.size, file.size);
-            resolve(data);
-            return;
+    // 统一 XHR 发送 + 幂等重传（小文件单请求与分片 PUT 共用；仅网络错误/5xx/408 重试）
+    function xhrSend(o) {
+      o = o || {};
+      o.maxAttempts = o.maxAttempts || 1;
+      var headers = o.headers || {};
+      function once(attempt) {
+        return new Promise(function (resolve, reject) {
+          var xhr = new XMLHttpRequest();
+          var uploaded = 0;
+          var total = 0;
+          xhr.open(o.method, o.url);
+          Object.keys(headers).forEach(function (k) { if (headers[k]) xhr.setRequestHeader(k, headers[k]); });
+          if (o.onUploadProgress) {
+            xhr.upload.onprogress = function (e) {
+              if (!e.lengthComputable) return;
+              uploaded = e.loaded;
+              total = e.total;
+              o.onUploadProgress(e.loaded, e.total);
+            };
           }
-          var err = new Error((data && data.error) || ('上传失败（HTTP ' + xhr.status + '）'));
-          err.retryable = xhr.status >= 500 || xhr.status === 408;
-          reject(err);
-        };
-        xhr.onerror = function () {
-          var err = new Error('网络错误');
-          err.retryable = true;
-          reject(err);
-        };
-        xhr.send(file);
-      }).catch(function (e) {
-        if (attempt + 1 < maxAttempts && e && e.retryable) {
-          var next = attempt + 1;
-          onProgress(0, file.size);
-          return waitForOnline()
-            .then(function () { return new Promise(function (r) { setTimeout(r, uploadRetryDelay(next)); }); })
-            .then(function () { return uploadOne(file, params, code, onProgress, reserved, next, maxAttempts); });
-        }
-        throw e;
+          xhr.onload = function () {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              resolve({ status: xhr.status, text: xhr.responseText });
+              return;
+            }
+            var data = null;
+            try { data = JSON.parse(xhr.responseText); } catch (err) { data = null; }
+            var err = new Error((data && (data.error || data.msg)) || (o.label + '（HTTP ' + xhr.status + '）'));
+            err.status = xhr.status;
+            err.retryable = o.idempotent !== false && (xhr.status >= 500 || xhr.status === 408);
+            reject(err);
+          };
+          xhr.onerror = function () {
+            var err = new Error(o.label + '：网络错误');
+            // 非幂等请求（小文件 POST 自动取码）仅在上传体未发完时重试；已全部发出则可能服务端已落库，重试会重复文件
+            err.retryable = o.idempotent !== false || !(total && uploaded >= total);
+            reject(err);
+          };
+          xhr.send(o.body);
+        }).catch(function (e) {
+          if (e && e.retryable && attempt + 1 < o.maxAttempts) {
+            var next = attempt + 1;
+            if (o.onRetry) o.onRetry();
+            return waitForOnline()
+              .then(function () { return new Promise(function (r) { setTimeout(r, uploadRetryDelay(next)); }); })
+              .then(function () { return once(next); });
+          }
+          throw e;
+        });
+      }
+      return once(0);
+    }
+
+    function uploadOne(file, params, code, onProgress, reserved, maxAttempts) {
+      var token = turnstileToken();
+      var headers = {
+        'X-Filename': encodeURIComponent(file.name),
+        'Content-Type': file.type || 'application/octet-stream'
+      };
+      if (token) headers['X-Turnstile-Token'] = token;
+      var report = transferThrottle(onProgress, false);
+      return xhrSend({
+        method: 'POST',
+        url: '/api/upload?' + queryOf(params) + '&code=' + encodeURIComponent(code || '') + (reserved ? '&reserved=1' : ''),
+        headers: headers,
+        body: file,
+        maxAttempts: maxAttempts || 1,
+        idempotent: false,
+        label: '上传失败',
+        onUploadProgress: report,
+        onRetry: function () { onProgress(0, file.size); }
+      }).then(function (res) {
+        var data = null;
+        try { data = JSON.parse(res.text); } catch (err) { data = null; }
+        if (!data || !data.code) throw new Error((data && data.error) || '上传失败（响应格式错误）');
+        onProgress(file.size, file.size);
+        return data;
       });
     }
 
     // ---- 分片上传（大文件） ----
     // 超过阈值的文件切开逐片 PUT（分片序号 0 基），服务端把它们流进同一个 R2 multipart
     // 会话，complete 时合成一个对象 —— 仍然只有一个取件码
-    function putPart(s, file, n, attempt, onLoaded, maxAttempts) {
+    function putPart(s, file, n, onLoaded, maxAttempts) {
       var start = n * s.chunk_size;
       var blob = file.slice(start, Math.min(start + s.chunk_size, file.size));
-      return new Promise(function (resolve, reject) {
-        var xhr = new XMLHttpRequest();
-        xhr.open('PUT', '/api/upload/chunk/' + s.upload_id + '/' + n);
-        var token = turnstileToken();
-        if (token) xhr.setRequestHeader('X-Turnstile-Token', token);
-        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-        xhr.upload.onprogress = function (e) { if (e.lengthComputable) onLoaded(n, e.loaded); };
-        xhr.onload = function () {
-          if (xhr.status >= 200 && xhr.status < 300) { onLoaded(n, blob.size); resolve(); return; }
-          var msg = '';
-          try { msg = JSON.parse(xhr.responseText).error; } catch (err) { msg = ''; }
-          var err = new Error(msg || ('分片 ' + (n + 1) + ' 上传失败（HTTP ' + xhr.status + '）'));
-          err.retryable = xhr.status >= 500 || xhr.status === 408;
-          reject(err);
-        };
-        xhr.onerror = function () {
-          var err = new Error('分片 ' + (n + 1) + ' 网络错误');
-          err.retryable = true;
-          reject(err);
-        };
-        xhr.send(blob);
-      }).catch(function (e) {
-        // 弱网/移动网络切换下只重传这一片：等待在线 + jitter 退避，避免多路同时打满上行
-        if (e && e.retryable !== false && attempt + 1 < (maxAttempts || 1)) {
-          var next = attempt + 1;
-          onLoaded(n, 0);
-          return waitForOnline()
-            .then(function () { return new Promise(function (resolve) { setTimeout(resolve, uploadRetryDelay(next)); }); })
-            .then(function () { return putPart(s, file, n, next, onLoaded, maxAttempts); });
-        }
-        throw e;
+      var token = turnstileToken();
+      var headers = { 'Content-Type': 'application/octet-stream' };
+      if (token) headers['X-Turnstile-Token'] = token;
+      return xhrSend({
+        method: 'PUT',
+        url: '/api/upload/chunk/' + encodeURIComponent(s.upload_id) + '/' + n,
+        headers: headers,
+        body: blob,
+        maxAttempts: maxAttempts || 1,
+        label: '分片 ' + (n + 1) + ' 上传失败',
+        onUploadProgress: function (loaded) { onLoaded(n, loaded); },
+        onRetry: function () { onLoaded(n, 0); }
+      }).then(function () {
+        onLoaded(n, blob.size);
       });
     }
 
@@ -294,7 +332,7 @@ const HOME_SCRIPT = `
         // 一片彻底失败后不再取新片：继续传只是白耗上行带宽
         if (bail || !queue.length) return Promise.resolve();
         var n = queue.shift();
-        return putPart(s, file, n, 0, onLoaded, maxAttempts).then(function () {
+        return putPart(s, file, n, onLoaded, maxAttempts).then(function () {
           live[n] = partSize(n);
           finished += 1;
           report(true);
@@ -310,66 +348,124 @@ const HOME_SCRIPT = `
       return Promise.all(workers).then(function () { if (bail) throw bail; });
     }
 
-    // 正在飞的会话，页面被关掉时用 keepalive 兜底 abort
-    var liveChunks = {};
-    function abortLiveChunks() {
-      Object.keys(liveChunks).forEach(function (id) {
-        fetch('/api/upload/chunk/abort/' + encodeURIComponent(id), { method: 'POST', keepalive: true }).catch(function () {});
-      });
+    // ---- 分片会话持久化：刷新/断网重试后凭 upload_id 续传，避免移动端慢上传从头再来 ----
+    var PENDING_PREFIX = 'fcb_chunk_upload:';
+    function pendingKey(file, params, code, reserved) {
+      return PENDING_PREFIX + encodeURIComponent([
+        file.name, file.size, file.lastModified || 0, file.type || '',
+        code || '', params.expire_style, params.expire_value, params.max_downloads, reserved ? '1' : ''
+      ].join('|'));
     }
-    window.addEventListener('pagehide', abortLiveChunks);
+    function loadPending(key) {
+      try {
+        var raw = window.localStorage && window.localStorage.getItem(key);
+        if (!raw) return null;
+        var value = JSON.parse(raw);
+        if (!value || typeof value.upload_id !== 'string' || !value.upload_id ||
+            !Number.isFinite(value.at) || Date.now() - value.at > PENDING_TTL_MS) {
+          window.localStorage.removeItem(key);
+          return null;
+        }
+        return value;
+      } catch (e) { return null; }
+    }
+    function savePending(key, uploadId) {
+      try { window.localStorage.setItem(key, JSON.stringify({ upload_id: uploadId, at: Date.now() })); } catch (e) {}
+    }
+    function dropPending(key) {
+      try { window.localStorage.removeItem(key); } catch (e) {}
+    }
+
+    function normalizeChunkSession(st, withStatus) {
+      return {
+        upload_id: st.upload_id,
+        chunk_size: Number(st.chunk_size) || CHUNK_SIZE,
+        total_chunks: Number(st.total_chunks) || 0,
+        received: withStatus && Array.isArray(st.received) ? st.received : null
+      };
+    }
 
     function chunkUpload(file, params, code, onProgress, reserved) {
+      var storeKey = pendingKey(file, params, code, reserved);
       var handle = '';
-      var initHeaders = { 'Content-Type': 'application/json' };
-      var initToken = turnstileToken();
-      if (initToken) initHeaders['X-Turnstile-Token'] = initToken;
-      return fetchJson('/api/upload/chunk/init', {
-        method: 'POST',
-        headers: initHeaders,
-        body: JSON.stringify({
-          filename: file.name,
-          size: file.size,
-          total_chunks: Math.ceil(file.size / CHUNK_SIZE),
-          mime_type: file.type || 'application/octet-stream',
-          code: code || '',
-          reserved: Boolean(reserved),
-          expire_style: params.expire_style,
-          expire_value: params.expire_value,
-          max_downloads: params.max_downloads
-        })
-      }).then(function (s) {
-        handle = s.upload_id;
-        if (!handle) throw new Error('初始化失败');
-        liveChunks[handle] = true;
-        var indexes = [];
-        for (var n = 0; n < s.total_chunks; n++) indexes.push(n);
-        // 先问服务端已经收到哪些片，续传时不白传
-        return fetchJson('/api/upload/chunk/status/' + encodeURIComponent(handle))
-          .catch(function () { return null; })
-          .then(function (st) {
-            var got = {};
-            ((st && st.received) || []).forEach(function (n) { got[n] = true; });
-            var todo = indexes.filter(function (n) { return !got[n]; });
-            var base = 0;
-            Object.keys(got).forEach(function (k) {
-              var start = Number(k) * s.chunk_size;
-              base += Math.min(start + s.chunk_size, file.size) - start;
-            });
-            return runPartPool(s, file, todo, base, onProgress);
+
+      function initSession() {
+        var headers = { 'Content-Type': 'application/json' };
+        var token = turnstileToken();
+        if (token) headers['X-Turnstile-Token'] = token;
+        return fetchJson('/api/upload/chunk/init', {
+          method: 'POST',
+          headers: headers,
+          body: JSON.stringify({
+            filename: file.name,
+            size: file.size,
+            total_chunks: Math.ceil(file.size / CHUNK_SIZE),
+            mime_type: file.type || 'application/octet-stream',
+            code: code || '',
+            reserved: Boolean(reserved),
+            expire_style: params.expire_style,
+            expire_value: params.expire_value,
+            max_downloads: params.max_downloads
           })
-          .then(function () {
-            return fetchJson('/api/upload/chunk/complete/' + encodeURIComponent(handle), { method: 'POST' })
-              .then(function (r) { delete liveChunks[handle]; return r; });
-          });
+        }).then(function (s) {
+          if (!s || !s.upload_id) throw new Error('初始化失败');
+          handle = s.upload_id;
+          savePending(storeKey, handle);
+          var session = normalizeChunkSession(s, false);
+          if (!session.total_chunks) throw new Error('初始化失败');
+          return session;
+        });
+      }
+
+      function resumeSession() {
+        var saved = loadPending(storeKey);
+        if (!saved) return Promise.resolve(null);
+        return fetchJson('/api/upload/chunk/status/' + encodeURIComponent(saved.upload_id)).then(function (st) {
+          if (!st || st.upload_id !== saved.upload_id) throw new Error('上传任务已失效');
+          var session = normalizeChunkSession(st, true);
+          if (!session.total_chunks || session.total_chunks !== Math.ceil(file.size / session.chunk_size)) {
+            throw new Error('上传任务参数不一致');
+          }
+          handle = session.upload_id;
+          return session;
+        }).catch(function (e) {
+          // 任务已被清理/过期：移除本地记录并按新任务初始化；网络错误则保留以便重试续传
+          if (e && e.status === 404) { dropPending(storeKey); return null; }
+          throw e;
+        });
+      }
+
+      return resumeSession().then(function (session) {
+        return session || initSession();
+      }).then(function (s) {
+        var got = {};
+        (s.received || []).forEach(function (n) { got[n] = true; });
+        var todo = [];
+        var base = 0;
+        for (var n = 0; n < s.total_chunks; n++) {
+          var start = n * s.chunk_size;
+          var len = Math.min(start + s.chunk_size, file.size) - start;
+          if (got[n]) base += len;
+          else todo.push(n);
+        }
+        return runPartPool(s, file, todo, base, onProgress).then(function () {
+          return fetchJson('/api/upload/chunk/complete/' + encodeURIComponent(handle), { method: 'POST' })
+            .then(function (r) {
+              dropPending(storeKey);
+              return r;
+            });
+        });
       }).catch(function (e) {
-        // 传败了要自己 abort：未完成的分片不是对象，后台「清理过期文件」也扫不到，
-        // 留着就一直占存储
-        if (!handle) throw e;
-        delete liveChunks[handle];
-        return fetchJson('/api/upload/chunk/abort/' + encodeURIComponent(handle), { method: 'POST' })
-          .catch(function () {})
-          .then(function () { throw e; });
+        // 404 任务已消失；仅永久性 4xx 才 abort 释放，网络/5xx/冲突保留会话供再次提交续传
+        var status = e && e.status;
+        if (status === 404) dropPending(storeKey);
+        if (handle && status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429) {
+          dropPending(storeKey);
+          return fetchJson('/api/upload/chunk/abort/' + encodeURIComponent(handle), { method: 'POST' })
+            .catch(function () {})
+            .then(function () { throw e; });
+        }
+        throw e;
       });
     }
 
@@ -386,7 +482,9 @@ const HOME_SCRIPT = `
           var h = Math.max(1, Math.round(img.height * scale));
           var canvas = document.createElement('canvas');
           canvas.width = w; canvas.height = h;
-          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+          var ctx = canvas.getContext('2d');
+          if (!ctx) { URL.revokeObjectURL(url); resolve(); return; }
+          ctx.drawImage(img, 0, 0, w, h);
           URL.revokeObjectURL(url);
           canvas.toBlob(function (blob) {
             if (!blob || blob.size > MAX_THUMB_BYTES) return resolve();
@@ -403,7 +501,7 @@ const HOME_SCRIPT = `
     function sendOne(file, params, code, onProgress, reserved) {
       if (file.size > CHUNK_THRESHOLD) return chunkUpload(file, params, code, onProgress, reserved);
       var net = transferNetwork();
-      return uploadOne(file, params, code, onProgress, reserved, 0, uploadMaxAttempts(net));
+      return uploadOne(file, params, code, onProgress, reserved, uploadMaxAttempts(net));
     }
 
     function handleUpload(e) {

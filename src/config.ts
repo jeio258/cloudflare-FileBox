@@ -4,7 +4,7 @@
  */
 
 import type { Env, RuntimeConfig } from './types';
-import { getSettings, setSetting } from './db';
+import { getSettings, setSettings } from './db';
 import {
   DEFAULT_EXPIRE_DAYS,
   DEFAULT_MAX_SIZE,
@@ -82,42 +82,52 @@ function normalizeWallpaperUrl(raw: string): string {
   return url.href.replace(/["'()\\<>\s]/g, (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
 }
 
-/** 管理端更新：字段名 → 存储键的唯一换算处，含范围夹取 */
+/** 布尔配置统一解析：true / 1 / '1' / 'true' 为开，其余为关 */
+function toBool(v: unknown): boolean {
+  return v === true || v === 1 || v === '1' || v === 'true';
+}
+
+/** 管理端更新：字段名 → 存储键的唯一换算处，含范围夹取；全部写入单事务批量落库 */
 export async function updateConfig(env: Env, patch: Record<string, unknown>): Promise<RuntimeConfig> {
   const current = await getConfig(env);
-  const writes: Promise<void>[] = [];
+  const entries: { key: string; value: string }[] = [];
 
   if (patch.maxFileSize !== undefined) {
     const value = toBoundedInt(patch.maxFileSize, current.maxSize, MAX_CONFIG_SIZE);
-    writes.push(setSetting(env.DB, CONFIG_KEYS.maxSize, String(value)));
+    entries.push({ key: CONFIG_KEYS.maxSize, value: String(value) });
   }
   if (patch.defaultExpireDays !== undefined) {
     const value = toBoundedInt(patch.defaultExpireDays, current.defaultExpireDays, MAX_CONFIG_EXPIRE_DAYS);
-    writes.push(setSetting(env.DB, CONFIG_KEYS.defaultExpireDays, String(value)));
+    entries.push({ key: CONFIG_KEYS.defaultExpireDays, value: String(value) });
   }
   if (patch.openUpload !== undefined) {
-    const open = patch.openUpload === true || patch.openUpload === '1' || patch.openUpload === 'true';
-    writes.push(setSetting(env.DB, CONFIG_KEYS.openUpload, open ? '1' : '0'));
+    entries.push({ key: CONFIG_KEYS.openUpload, value: toBool(patch.openUpload) ? '1' : '0' });
   }
   if (patch.maxTotalStorage !== undefined) {
-    const raw = Number(patch.maxTotalStorage);
-    const value = Number.isFinite(raw) && raw > 0 ? Math.min(Math.floor(raw), MAX_TOTAL_STORAGE) : 0;
-    writes.push(setSetting(env.DB, CONFIG_KEYS.maxTotalStorage, String(value)));
+    const raw = String(patch.maxTotalStorage ?? '').trim();
+    if (raw === '' || raw === '0') {
+      entries.push({ key: CONFIG_KEYS.maxTotalStorage, value: '0' });
+    } else {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n > 0) {
+        entries.push({ key: CONFIG_KEYS.maxTotalStorage, value: String(Math.min(Math.floor(n), MAX_TOTAL_STORAGE)) });
+      }
+      // 非法值忽略，保持当前值，避免误把配额清成不限制
+    }
   }
   if (patch.turnstileEnabled !== undefined) {
-    const on = patch.turnstileEnabled === true || patch.turnstileEnabled === '1' || patch.turnstileEnabled === 'true';
-    writes.push(setSetting(env.DB, CONFIG_KEYS.turnstileEnabled, on ? '1' : '0'));
+    entries.push({ key: CONFIG_KEYS.turnstileEnabled, value: toBool(patch.turnstileEnabled) ? '1' : '0' });
   }
   if (patch.wallpaperUrl !== undefined) {
     const raw = String(patch.wallpaperUrl ?? '').trim();
-    // 清空 = 恢复默认随机图；非法值忽略，保持当前值（与其它数值项一致）
-    if (raw === '') writes.push(setSetting(env.DB, CONFIG_KEYS.wallpaperUrl, ''));
+    // 清空 = 恢复默认随机图；非法值忽略，保持当前值
+    if (raw === '') entries.push({ key: CONFIG_KEYS.wallpaperUrl, value: '' });
     else {
       const url = normalizeWallpaperUrl(raw);
-      if (url) writes.push(setSetting(env.DB, CONFIG_KEYS.wallpaperUrl, url));
+      if (url) entries.push({ key: CONFIG_KEYS.wallpaperUrl, value: url });
     }
   }
-  await Promise.all(writes);
+  await setSettings(env.DB, entries);
   configCache = null;
   return getConfig(env);
 }

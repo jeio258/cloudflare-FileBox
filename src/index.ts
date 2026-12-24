@@ -16,7 +16,7 @@ import { registerPageRoutes } from './routes/pages';
 import { registerApiRoutes } from './routes/api';
 import { registerAdminRoutes } from './routes/admin';
 import compatApi from './routes/compat';
-import { applyBaselineHeaders } from './respond';
+import { withResponseHeaders } from './respond';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { MESSAGES, publicMessage, statusOf } from './utils';
 import {
@@ -36,23 +36,8 @@ app.use('*', cors({ origin: 'self', allowMethods: ['GET', 'POST', 'PUT', 'PATCH'
 app.use('*', async (c, next) => {
   await next();
 
-  const applyHeaders = (headers: Headers) => {
-    applyBaselineHeaders(headers);
-    // 私密内容与状态接口默认不缓存；已带 Cache-Control 的响应（如 immutable 缩略图）保留自身策略
-    if (c.req.path.startsWith('/api/') && !headers.has('Cache-Control')) {
-      headers.set('Cache-Control', 'no-store');
-    }
-  };
-
-  // 可写时直接改响应头，不重建 Response：重建会把流式响应体再包一层，
-  // 下载等流式响应会被多一层转发。只有 immutable 头（c.html()/c.json()）才重建。
-  try {
-    applyHeaders(c.res.headers);
-  } catch {
-    const headers = new Headers(c.res.headers);
-    applyHeaders(headers);
-    c.res = new Response(c.res.body, { status: c.res.status, statusText: c.res.statusText, headers });
-  }
+  // 与 onError / 数据面共用同一套响应头策略；可写时原地修改，避免重建流式响应
+  c.res = withResponseHeaders(c.res, { apiPath: c.req.path.startsWith('/api/') });
 });
 
 app.use('*', async (c, next) => {
@@ -72,23 +57,11 @@ app.onError((err, c) => {
     }),
   );
   const status = statusOf(err, 500) as ContentfulStatusCode;
-  let res: Response;
-  if (c.req.path.startsWith('/api/')) {
-    res = c.json({ error: publicMessage(err, MESSAGES.internal) }, status);
-    if (!res.headers.has('Cache-Control')) res.headers.set('Cache-Control', 'no-store');
-  } else {
-    res = c.html(errorPage(publicMessage(err, MESSAGES.operationFailed), '', ''), status);
-  }
-  try {
-    applyBaselineHeaders(res.headers);
-    res.headers.set('Vary', 'Origin');
-    return res;
-  } catch {
-    const headers = new Headers(res.headers);
-    applyBaselineHeaders(headers);
-    headers.set('Vary', 'Origin');
-    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
-  }
+  const isApi = c.req.path.startsWith('/api/');
+  const res = isApi
+    ? c.json({ error: publicMessage(err, MESSAGES.internal) }, status)
+    : c.html(errorPage(publicMessage(err, MESSAGES.operationFailed), '', ''), status);
+  return withResponseHeaders(res, { apiPath: isApi, varyOrigin: true });
 });
 
 // ===================== 路由装配 =====================

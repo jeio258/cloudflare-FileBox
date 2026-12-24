@@ -17,7 +17,7 @@ import type {
 } from './types';
 
 /** 表结构版本：增删表/列时必须 +1；ensureSchema 据此决定是否补建 */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 const SCHEMA_KEY = 'schema_version';
 
 // ===================== 行 → 领域模型 =====================
@@ -50,6 +50,7 @@ const toChunkTask = (row: ChunkTaskRow): ChunkTask => ({
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   r2UploadId: row.r2_upload_id,
+  completingAt: row.completing_at ?? 0,
 });
 
 const toChunkPart = (row: ChunkPartRow): ChunkPart => ({ partIndex: row.part_index, etag: row.etag });
@@ -99,7 +100,8 @@ const SCHEMA_STATEMENTS = [
     client_ip TEXT DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    r2_upload_id TEXT
+    r2_upload_id TEXT,
+    completing_at INTEGER NOT NULL DEFAULT 0
   )`,
   `CREATE TABLE IF NOT EXISTS fc_chunk_parts (
     upload_id TEXT NOT NULL,
@@ -132,6 +134,7 @@ export async function initDB(db: D1Database): Promise<void> {
   await alter('ALTER TABLE fc_files ADD COLUMN has_thumb INTEGER DEFAULT 0');
   await alter("ALTER TABLE fc_chunk_uploads ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''");
   await alter('ALTER TABLE fc_chunk_uploads ADD COLUMN r2_upload_id TEXT');
+  await alter('ALTER TABLE fc_chunk_uploads ADD COLUMN completing_at INTEGER NOT NULL DEFAULT 0');
   const addedExpiresAt = await alter('ALTER TABLE fc_used_codes ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0');
   // 仅版本升级/缺列补齐时回填；WHERE expires_at = 0 保证 /api/init 重跑不改动已占用的未来时间
   if (previousVersion < SCHEMA_VERSION || addedExpiresAt) {
@@ -280,50 +283,68 @@ export async function getStorageUsed(db: D1Database): Promise<number> {
   return used;
 }
 
-/** 标记文件已有缩略图（不可重复设置） */
-export async function markFileThumb(db: D1Database, code: string): Promise<boolean> {
+/** 原子认领缩略图写入权（每文件仅一次，失败方可直接 409，不再“先写后回滚”误删并发缩略图） */
+export async function claimFileThumb(db: D1Database, code: string): Promise<boolean> {
   const result = await db
-    .prepare('UPDATE fc_files SET has_thumb = 1 WHERE code = ? AND has_thumb = 0')
+    .prepare(
+      "UPDATE fc_files SET has_thumb = 1 WHERE code = ? AND has_thumb = 0 AND datetime(expire_at) > datetime('now')",
+    )
     .bind(code)
     .run();
-  return result.meta.changes > 0;
+  return (result.meta.changes ?? 0) > 0;
 }
 
-export async function deleteFileRecord(db: D1Database, id: number): Promise<void> {
-  const row = await db.prepare('SELECT code FROM fc_files WHERE id = ?').bind(id).first<{ code: string }>();
-  if (!row) return;
-  await db.prepare('DELETE FROM fc_files WHERE id = ?').bind(id).run();
+/** 缩略图写入失败时归还认领标记 */
+export async function releaseFileThumb(db: D1Database, code: string): Promise<void> {
+  await db.prepare('UPDATE fc_files SET has_thumb = 0 WHERE code = ? AND has_thumb = 1').bind(code).run();
+}
+
+/** 批量删除文件记录并释放取件码（批量语句单事务；不会误解其它仍在文件/分片任务中的码） */
+export async function deleteFileRecords(
+  db: D1Database,
+  records: { id: number; code: string }[],
+): Promise<void> {
+  if (!records.length) return;
+  const BATCH = 25;
+  for (let i = 0; i < records.length; i += BATCH) {
+    const batch = records.slice(i, i + BATCH);
+    const ids = batch.map((f) => f.id);
+    const codes = [...new Set(batch.map((f) => f.code))];
+    const ph = (n: number) => Array.from({ length: n }, () => '?').join(',');
+    await db.batch([
+      db.prepare(`DELETE FROM fc_files WHERE id IN (${ph(ids.length)})`).bind(...ids),
+      db
+        .prepare(
+          `DELETE FROM fc_used_codes WHERE code IN (${ph(codes.length)})
+             AND NOT EXISTS (SELECT 1 FROM fc_files WHERE code IN (${ph(codes.length)}))
+             AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code IN (${ph(codes.length)}))`,
+        )
+        .bind(...codes, ...codes, ...codes),
+    ]);
+  }
   invalidateStorageUsed();
-  await releaseCode(db, row.code);
 }
 
-/** 取走已过期文件记录（删除记录 + 释放码），返回用于清理 R2 的对象列表 */
-export async function takeExpiredFiles(db: D1Database): Promise<FileRecord[]> {
+/** 列出已过期文件记录（先清理 R2 再删记录，避免码复用后被旧清理误删新对象） */
+export async function listExpiredFiles(db: D1Database): Promise<FileRecord[]> {
   const rows = await db
     .prepare("SELECT * FROM fc_files WHERE datetime(expire_at) <= datetime('now')")
     .all<FileRow>();
-  const files = (rows.results ?? []).map(toFile);
-  if (!files.length) return files;
-
-  await db.prepare("DELETE FROM fc_files WHERE datetime(expire_at) <= datetime('now')").run();
-  invalidateStorageUsed();
-  await Promise.all(files.map((f) => releaseCode(db, f.code)));
-  await cleanupUsedCodes(db);
-  return files;
+  return (rows.results ?? []).map(toFile);
 }
 
-/** 给定取件码，返回其中仍存在于 D1 的子集（孤儿对象比对用） */
-export async function findExistingCodes(db: D1Database, codes: string[]): Promise<Set<string>> {
+/** 给定取件码，返回 D1 中存在文件记录及其缩略图标记（孤儿对象比对用） */
+export async function findFileStates(db: D1Database, codes: string[]): Promise<Map<string, boolean>> {
   const BATCH = 100; // D1 单语句绑定变量上限
-  const found = new Set<string>();
+  const found = new Map<string, boolean>();
   for (let i = 0; i < codes.length; i += BATCH) {
     const batch = codes.slice(i, i + BATCH);
     const placeholders = batch.map(() => '?').join(',');
     const rows = await db
-      .prepare(`SELECT code FROM fc_files WHERE code IN (${placeholders})`)
+      .prepare(`SELECT code, has_thumb FROM fc_files WHERE code IN (${placeholders})`)
       .bind(...batch)
-      .all<{ code: string }>();
-    for (const row of rows.results ?? []) found.add(row.code);
+      .all<{ code: string; has_thumb: number }>();
+    for (const row of rows.results ?? []) found.set(row.code, row.has_thumb === 1);
   }
   return found;
 }
@@ -373,6 +394,31 @@ export async function extendCodeReservation(db: D1Database, code: string, ttlMs:
 
 export async function releaseCode(db: D1Database, code: string): Promise<void> {
   await db.prepare('DELETE FROM fc_used_codes WHERE code = ?').bind(code).run();
+}
+
+/** 仅当取件码未被任何文件记录或分片任务占用时释放，供失败回滚使用 */
+export async function releaseCodeIfUnused(db: D1Database, code: string): Promise<void> {
+  await db
+    .prepare(
+      `DELETE FROM fc_used_codes WHERE code = ?
+         AND NOT EXISTS (SELECT 1 FROM fc_files WHERE code = ?)
+         AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code = ?)`,
+    )
+    .bind(code, code, code)
+    .run();
+}
+
+/** 取件码是否已被文件记录（含未清理过期行）或其它在途分片任务占用：清理对象前防误删 */
+export async function codeInUse(db: D1Database, code: string, excludeUploadId = ''): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT 1 AS ok FROM fc_files WHERE code = ?1
+       UNION ALL SELECT 1 AS ok FROM fc_chunk_uploads WHERE code = ?1 AND upload_id != ?2
+       LIMIT 1`,
+    )
+    .bind(code, excludeUploadId)
+    .first<{ ok: number }>();
+  return Boolean(row?.ok);
 }
 
 /** 清理过期且无文件/在途分片占用的取件码（删除中途失败的兜底） */
@@ -486,6 +532,14 @@ export async function setSetting(db: D1Database, key: string, value: string): Pr
   await db.prepare('INSERT OR REPLACE INTO fc_settings(key, value) VALUES(?, ?)').bind(key, value).run();
 }
 
+/** 批量写设置（D1 batch 单事务，避免配置更新部分落库） */
+export async function setSettings(db: D1Database, entries: { key: string; value: string }[]): Promise<void> {
+  if (!entries.length) return;
+  await db.batch(
+    entries.map((e) => db.prepare('INSERT OR REPLACE INTO fc_settings(key, value) VALUES(?, ?)').bind(e.key, e.value)),
+  );
+}
+
 // ===================== 会话状态 =====================
 
 export async function getState(db: D1Database, key: string): Promise<string | null> {
@@ -502,7 +556,7 @@ export async function setState(db: D1Database, key: string, value: string): Prom
 export async function insertChunkTask(db: D1Database, t: ChunkTask): Promise<void> {
   await db
     .prepare(
-      'INSERT INTO fc_chunk_uploads(upload_id, code, filename, size, total_chunks, mime_type, expire_at, max_downloads, client_ip, created_at, updated_at, r2_upload_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO fc_chunk_uploads(upload_id, code, filename, size, total_chunks, mime_type, expire_at, max_downloads, client_ip, created_at, updated_at, r2_upload_id, completing_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
     )
     .bind(
       t.uploadId,
@@ -517,6 +571,7 @@ export async function insertChunkTask(db: D1Database, t: ChunkTask): Promise<voi
       t.createdAt,
       t.updatedAt,
       t.r2UploadId,
+      t.completingAt,
     )
     .run();
 }
@@ -529,11 +584,7 @@ export async function getChunkTask(db: D1Database, uploadId: string): Promise<Ch
   return row ? toChunkTask(row) : null;
 }
 
-export async function deleteChunkTask(db: D1Database, uploadId: string): Promise<void> {
-  await db.prepare('DELETE FROM fc_chunk_uploads WHERE upload_id = ?').bind(uploadId).run();
-}
-
-/** 取走并删除超过宽限期未活跃的任务（调用方负责清理 R2 分片与释放码） */
+/** 取出并删除超过宽限期未活跃的分片任务；同事务收尾分片记录与无主码，调用方负责 R2 会话回收 */
 export async function takeStaleChunkTasks(db: D1Database, olderThanMs: number): Promise<ChunkTask[]> {
   const cutoff = new Date(Date.now() - olderThanMs).toISOString();
   const rows = await db
@@ -545,21 +596,63 @@ export async function takeStaleChunkTasks(db: D1Database, olderThanMs: number): 
   const tasks = (rows.results ?? []).map(toChunkTask);
   if (!tasks.length) return tasks;
 
-  await db
-    .prepare("DELETE FROM fc_chunk_uploads WHERE datetime(COALESCE(NULLIF(updated_at, ''), created_at)) <= datetime(?)")
-    .bind(cutoff)
-    .run();
+  const BATCH = 25;
+  for (let i = 0; i < tasks.length; i += BATCH) {
+    const batch = tasks.slice(i, i + BATCH);
+    const uploadIds = batch.map((t) => t.uploadId);
+    const codes = [...new Set(batch.map((t) => t.code))];
+    const ph = (n: number) => Array.from({ length: n }, () => '?').join(',');
+    await db.batch([
+      db.prepare(`DELETE FROM fc_chunk_parts WHERE upload_id IN (${ph(uploadIds.length)})`).bind(...uploadIds),
+      db.prepare(`DELETE FROM fc_chunk_uploads WHERE upload_id IN (${ph(uploadIds.length)})`).bind(...uploadIds),
+      db
+        .prepare(
+          `DELETE FROM fc_used_codes WHERE code IN (${ph(codes.length)})
+             AND NOT EXISTS (SELECT 1 FROM fc_files WHERE code IN (${ph(codes.length)}))
+             AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code IN (${ph(codes.length)}))`,
+        )
+        .bind(...codes, ...codes, ...codes),
+    ]);
+  }
   return tasks;
 }
 
 // ===================== 分片 etag =====================
 
-/** 写入分片 etag 并刷活任务：两条语句一次 batch，省一次 D1 往返 */
-export async function saveChunkPart(db: D1Database, uploadId: string, partIndex: number, etag: string): Promise<void> {
-  await db.batch([
-    db.prepare('INSERT OR REPLACE INTO fc_chunk_parts(upload_id, part_index, etag) VALUES (?,?,?)').bind(uploadId, partIndex, etag),
-    db.prepare('UPDATE fc_chunk_uploads SET updated_at = ? WHERE upload_id = ?').bind(new Date().toISOString(), uploadId),
+/**
+ * 写入分片 etag 并刷活任务：同一 D1 batch 内先校验任务仍存在且未进入合并，
+ * 防止任务被清理/abort 后并发 PUT 留下孤立 etag 行。返回 false 表示任务已失效。
+ */
+export async function saveChunkPart(
+  db: D1Database,
+  uploadId: string,
+  partIndex: number,
+  etag: string,
+): Promise<boolean> {
+  const results = await db.batch([
+    db
+      .prepare(
+        `INSERT OR REPLACE INTO fc_chunk_parts(upload_id, part_index, etag)
+         SELECT ?1, ?2, ?3
+         WHERE EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE upload_id = ?1 AND completing_at = 0)`,
+      )
+      .bind(uploadId, partIndex, etag),
+    db
+      .prepare('UPDATE fc_chunk_uploads SET updated_at = ? WHERE upload_id = ? AND completing_at = 0')
+      .bind(new Date().toISOString(), uploadId),
   ]);
+  return (results[0]?.meta.changes ?? 0) > 0;
+}
+
+/** 原子抢占合并权：同一任务只允许一个 complete 请求收尾，防止并发 abort/删对象竞态 */
+export async function claimChunkComplete(db: D1Database, uploadId: string): Promise<boolean> {
+  const result = await db
+    .prepare(
+      'UPDATE fc_chunk_uploads SET completing_at = ?, updated_at = ? WHERE upload_id = ? AND completing_at = 0',
+    )
+    .bind(Date.now(), new Date().toISOString(), uploadId)
+    .run();
+  return (result.meta.changes ?? 0) > 0;
 }
 
 /** 已上传分片（part_index 升序） */
@@ -571,8 +664,30 @@ export async function listChunkParts(db: D1Database, uploadId: string): Promise<
   return (rows.results ?? []).map(toChunkPart);
 }
 
-export async function deleteChunkParts(db: D1Database, uploadId: string): Promise<void> {
-  await db.prepare('DELETE FROM fc_chunk_parts WHERE upload_id = ?').bind(uploadId).run();
+/** 单事务删除分片记录与任务行；releaseCode 时仅当码未被任何文件/分片占用才释放 */
+export async function dropChunkRecords(
+  db: D1Database,
+  uploadId: string,
+  code: string,
+  releaseCode: boolean,
+): Promise<void> {
+  // 顺序很重要：同一 batch 事务内先删任务行，再按“未占用文件/分片任务”条件释放码
+  const statements: D1PreparedStatement[] = [
+    db.prepare('DELETE FROM fc_chunk_parts WHERE upload_id = ?').bind(uploadId),
+    db.prepare('DELETE FROM fc_chunk_uploads WHERE upload_id = ?').bind(uploadId),
+  ];
+  if (releaseCode) {
+    statements.push(
+      db
+        .prepare(
+          `DELETE FROM fc_used_codes WHERE code = ?
+             AND NOT EXISTS (SELECT 1 FROM fc_files WHERE code = ?)
+             AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code = ?)`,
+        )
+        .bind(code, code, code),
+    );
+  }
+  await db.batch(statements);
 }
 
 // ===================== 限流 =====================

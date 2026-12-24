@@ -38,7 +38,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
 
   app.get('/r', async (c) => {
     const code = (c.req.query('code') ?? '').trim();
-    if (code) return c.redirect(`/r/${code}`);
+    if (code) return c.redirect(`/r/${encodeURIComponent(code)}`);
     noStore(c);
     return c.html(retrievePage(undefined, (await getConfig(c.env)).wallpaperUrl));
   });

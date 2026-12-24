@@ -10,18 +10,20 @@ import { getConfig } from './config';
 import { readExpireInput, resolveExpire } from './expire';
 import { assertUploadAllowed } from './auth';
 import { assertTurnstile } from './turnstile';
+import { contentLengthOf, readRequestBytes } from './body';
 import {
+  claimChunkComplete,
   claimCode,
-  deleteChunkParts,
-  deleteChunkTask,
+  dropChunkRecords,
   extendCodeReservation,
+  codeInUse,
   getChunkTask,
-  getFileByCode,
   getStorageUsed,
   insertChunkTask,
   insertFile,
   listChunkParts,
   releaseCode,
+  releaseCodeIfUnused,
   saveChunkPart,
   takeStaleChunkTasks,
 } from './db';
@@ -43,6 +45,8 @@ import {
   CHUNK_THRESHOLD,
   CODE_RESERVATION_MS,
   HttpError,
+  MAX_JSON_BODY_BYTES,
+  MAX_TEXT_BODY_BYTES,
   MAX_TEXT_BYTES,
   MESSAGES,
   SESSION_PREFIX,
@@ -52,6 +56,7 @@ import {
   getClientIp,
   isValidCode,
   mbOf,
+  normalizeMimeType,
   sanitizeFilename,
   summarize,
   toInt,
@@ -76,6 +81,14 @@ export interface ChunkInitResult {
   code: string;
   chunkSize: number;
   totalChunks: number;
+}
+
+export interface ChunkStatusResult {
+  uploadId: string;
+  code: string;
+  chunkSize: number;
+  totalChunks: number;
+  received: number[];
 }
 
 // ===================== 请求与取码 =====================
@@ -137,7 +150,7 @@ async function claimRequestedCode(rawCode: string, reserved: boolean, env: Env):
 
 async function releaseClaimedCode(env: Env, codePromise: Promise<string>): Promise<void> {
   try {
-    await releaseCode(env.DB, await codePromise);
+    await releaseCodeIfUnused(env.DB, await codePromise);
   } catch {
     // 取码本身失败时没有占用，或释放失败留给无主码清理兜底
   }
@@ -193,8 +206,13 @@ async function finalizeUpload(env: Env, code: string, meta: FileMeta, write: () 
     await insertFile(env.DB, { code, size, ...meta });
     return size;
   } catch (e) {
-    await removeObject(env.FILE_STORE, fileKey(code));
-    await releaseCode(env.DB, code).catch(() => {});
+    try {
+      // 仅当没有其它文件占用同码时才删除对象（极端的预约过期竞态下避免误删新文件）
+      if (!(await codeInUse(env.DB, code))) await removeObject(env.FILE_STORE, fileKey(code));
+    } catch {
+      // DB 状态未知时保留对象，交给孤儿对象清理兜底
+    }
+    await releaseCodeIfUnused(env.DB, code).catch(() => {});
     throw e;
   }
 }
@@ -203,16 +221,13 @@ async function finalizeUpload(env: Env, code: string, meta: FileMeta, write: () 
 
 export async function uploadFile(env: Env, request: Request): Promise<UploadResult> {
   // Content-Length 是限流与内存保护前提：同步校验，不合法请求直接拒绝、不读体
-  const rawLength = request.headers.get('content-length');
-  if (rawLength === null || !/^\d+$/.test(rawLength)) {
-    throw new HttpError(411, MESSAGES.contentLengthRequired);
-  }
-  const declared = Number(rawLength);
-  if (!Number.isSafeInteger(declared)) throw new HttpError(411, MESSAGES.contentLengthRequired);
+  const declared = contentLengthOf(request.headers);
+  if (declared === null) throw new HttpError(411, MESSAGES.contentLengthRequired);
+  if (declared === 0) throw new HttpError(422, MESSAGES.bodyRequired);
 
   const query = queryOf(request);
   const filename = sanitizeFilename(request.headers.get('x-filename') ?? undefined);
-  const mimeType = request.headers.get('content-type') || 'application/octet-stream';
+  const mimeType = normalizeMimeType(request.headers.get('content-type'));
 
   // 请求体立即开始读取，与配置/校验/控制面并行：客户端上行不必等 D1 往返才开始流动。
   // <=分片阈值的请求在内存缓冲（内存可控）；更大的单请求保持流式直写 R2。
@@ -244,9 +259,18 @@ export async function uploadFile(env: Env, request: Request): Promise<UploadResu
       clientIp,
     },
     async () => {
-      const body = buffered ? await bodyPromise! : request.body!;
+      if (buffered) {
+        const buf = await bodyPromise!;
+        if (buf.byteLength === 0) throw new HttpError(422, MESSAGES.bodyRequired);
+        const obj = await putFileObject(env.FILE_STORE, key, buf, r2Meta);
+        if (!obj) throw new Error('R2 put failed');
+        return obj.size;
+      }
+      const body = request.body;
+      if (!body) throw new HttpError(422, MESSAGES.bodyRequired);
       const obj = await putFileObject(env.FILE_STORE, key, body, r2Meta);
       if (!obj) throw new Error('R2 put failed');
+      if (obj.size === 0) throw new HttpError(422, MESSAGES.bodyRequired);
       return obj.size;
     },
   );
@@ -256,10 +280,20 @@ export async function uploadFile(env: Env, request: Request): Promise<UploadResu
 // ===================== 文本分享 =====================
 
 export async function uploadText(env: Env, request: Request): Promise<TextResult> {
-  const formPromise = request.formData();
-  formPromise.catch(() => {});
-  const config = await getConfig(env);
-  const form = await formPromise;
+  const configPromise = getConfig(env);
+  const contentType = request.headers.get('content-type') || '';
+  const bytes = await readRequestBytes(request, MAX_TEXT_BODY_BYTES, (max) =>
+    MESSAGES.bodyTooLarge(Math.floor(max / 1024)),
+  );
+  const form = await new Request('http://fcb.local/', {
+    method: 'POST',
+    headers: { 'Content-Type': contentType },
+    body: bytes as unknown as BodyInit,
+  })
+    .formData()
+    .catch(() => null);
+  if (!form) throw new HttpError(422, MESSAGES.bodyRequired);
+  const config = await configPromise;
 
   const textField = form.get('text');
   const text = typeof textField === 'string' ? textField : '';
@@ -306,10 +340,22 @@ export async function uploadText(env: Env, request: Request): Promise<TextResult
 // ===================== 分片上传 =====================
 
 export async function chunkInit(env: Env, request: Request): Promise<ChunkInitResult> {
-  const bodyPromise = request.json().catch(() => null) as Promise<Record<string, unknown> | null>;
-  const config = await getConfig(env);
-  const body = await bodyPromise;
-  if (!body || typeof body !== 'object') throw new HttpError(422, MESSAGES.bodyRequired);
+  const configPromise = getConfig(env);
+  const bytes = await readRequestBytes(request, MAX_JSON_BODY_BYTES, (max) =>
+    MESSAGES.bodyTooLarge(Math.max(1, Math.floor(max / 1024))),
+  );
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    parsed = null;
+  }
+  const body =
+    parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  const config = await configPromise;
+  if (!body) throw new HttpError(422, MESSAGES.bodyRequired);
 
   const size = Number(body.size);
   if (!Number.isInteger(size) || size <= 0) throw new HttpError(422, MESSAGES.invalidFileSize);
@@ -335,13 +381,14 @@ export async function chunkInit(env: Env, request: Request): Promise<ChunkInitRe
     filename: sanitizeFilename(typeof body.filename === 'string' ? body.filename : undefined),
     size,
     totalChunks,
-    mimeType: typeof body.mime_type === 'string' && body.mime_type ? body.mime_type : 'application/octet-stream',
+    mimeType: normalizeMimeType(typeof body.mime_type === 'string' ? body.mime_type : null),
     expireAt: expire.expireAt,
     maxDownloads: expire.maxDownloads,
     clientIp,
     createdAt: now,
     updatedAt: now,
     r2UploadId: null,
+    completingAt: 0,
   };
 
   const key = fileKey(code);
@@ -357,9 +404,9 @@ export async function chunkInit(env: Env, request: Request): Promise<ChunkInitRe
     await putSessionRecord(env.FILE_STORE, task.uploadId, { r2UploadId, key, code });
     await insertChunkTask(env.DB, { ...task, r2UploadId });
   } catch (e) {
-    if (r2UploadId) await abortMultipartSession(env.FILE_STORE, key, r2UploadId).catch(() => {});
-    await removeSessionRecord(env.FILE_STORE, task.uploadId).catch(() => {});
-    await releaseCode(env.DB, code).catch(() => {});
+    if (r2UploadId) await abortSessionAndRecord(env, task.uploadId, key, r2UploadId);
+    else await removeSessionRecord(env.FILE_STORE, task.uploadId);
+    await releaseCodeIfUnused(env.DB, code).catch(() => {});
     throw e;
   }
   return { uploadId: task.uploadId, code, chunkSize: CHUNK_SIZE, totalChunks };
@@ -375,57 +422,6 @@ async function requireSession(env: Env, uploadId: string): Promise<{ task: Chunk
   return { task, r2UploadId: task.r2UploadId };
 }
 
-/** 读取未知长度分片：逐块读并严密限长，超限立即取消 */
-async function readCapped(request: Request, max: number): Promise<Uint8Array> {
-  const body = request.body;
-  if (!body) return new Uint8Array(0);
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!value || value.byteLength === 0) continue;
-    total += value.byteLength;
-    if (total > max) {
-      await reader.cancel().catch(() => {});
-      throw new HttpError(413, MESSAGES.chunkTooLarge);
-    }
-    chunks.push(value);
-  }
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
-}
-
-/** 已知长度分片预检：在开始读体前拒绝空片/超限；返回 null 表示未知长度 */
-function chunkLengthOf(headers: Headers): number | null {
-  const raw = headers.get('content-length');
-  if (raw === null || !/^\d+$/.test(raw)) return null;
-  const declared = Number(raw);
-  if (!Number.isSafeInteger(declared)) throw new HttpError(413, MESSAGES.chunkTooLarge);
-  if (declared === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
-  if (declared > CHUNK_SIZE) throw new HttpError(413, MESSAGES.chunkTooLarge);
-  return declared;
-}
-
-/** 读分片体并完成空片/限长校验（已知长度走原生读取，未知长度走带限长的逐块读） */
-async function readChunkBody(request: Request, declared: number | null): Promise<Uint8Array> {
-  if (declared !== null) {
-    const buf = await request.arrayBuffer();
-    if (buf.byteLength === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
-    if (buf.byteLength > CHUNK_SIZE) throw new HttpError(413, MESSAGES.chunkTooLarge);
-    return new Uint8Array(buf);
-  }
-  const data = await readCapped(request, CHUNK_SIZE);
-  if (data.byteLength === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
-  return data;
-}
-
 export async function chunkPut(
   env: Env,
   request: Request,
@@ -434,31 +430,46 @@ export async function chunkPut(
 ): Promise<{ ok: true; index: number }> {
   if (!Number.isInteger(index) || index < 0) throw new HttpError(422, MESSAGES.chunkIndexInvalid);
 
-  // 长度预检与读体均在实际控制面前启动：拒绝超大/空片时不再消费请求体
-  const declared = chunkLengthOf(request.headers);
-  const bodyPromise = readChunkBody(request, declared);
+  // 已知长度预检与读体均提前启动：拒绝超大/空片时不再消费请求体
+  const declared = contentLengthOf(request.headers);
+  if (declared !== null) {
+    if (declared === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
+    if (declared > CHUNK_SIZE) throw new HttpError(413, MESSAGES.chunkTooLarge);
+  }
+  const bodyPromise = readRequestBytes(request, CHUNK_SIZE, MESSAGES.chunkTooLarge);
   bodyPromise.catch(() => {});
 
   const { task, r2UploadId } = await requireSession(env, uploadId);
+  if (task.completingAt > 0) throw new HttpError(409, MESSAGES.chunkCompleting);
   if (index >= task.totalChunks) throw new HttpError(422, MESSAGES.chunkIndexInvalid);
 
+  // 严格校验每片字节数：非尾片固定 CHUNK_SIZE，尾片为剩余长度，避免畸形分片进入 R2 multipart
+  const expected = index === task.totalChunks - 1 ? task.size - CHUNK_SIZE * index : CHUNK_SIZE;
+  if (declared !== null && declared !== expected) {
+    throw new HttpError(422, MESSAGES.chunkPartSizeInvalid(index + 1, declared, expected));
+  }
+
   const data = await bodyPromise;
+  if (data.byteLength === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
+  if (data.byteLength !== expected) {
+    throw new HttpError(422, MESSAGES.chunkPartSizeInvalid(index + 1, data.byteLength, expected));
+  }
+
   // 同片重传覆盖 etag：R2 只保留最后一次 uploadPart 的结果
   const etag = await uploadMultipartPart(env.FILE_STORE, fileKey(task.code), r2UploadId, index + 1, data);
-  // etag 落库与任务刷活合并为一次 D1 batch
-  await saveChunkPart(env.DB, task.uploadId, index, etag);
+  // etag 落库与任务刷活合并为一次 D1 batch；任务被清理/合并时条件写入失败
+  const saved = await saveChunkPart(env.DB, task.uploadId, index, etag);
+  if (!saved) throw new HttpError(409, MESSAGES.chunkCompleting);
   return { ok: true, index };
 }
 
-export async function chunkStatus(
-  env: Env,
-  uploadId: string,
-): Promise<{ uploadId: string; code: string; totalChunks: number; received: number[] }> {
+export async function chunkStatus(env: Env, uploadId: string): Promise<ChunkStatusResult> {
   const { task } = await requireSession(env, uploadId);
   const parts = await listChunkParts(env.DB, task.uploadId);
   return {
     uploadId: task.uploadId,
     code: task.code,
+    chunkSize: CHUNK_SIZE,
     totalChunks: task.totalChunks,
     received: parts.map((p) => p.partIndex).filter((i) => i >= 0 && i < task.totalChunks),
   };
@@ -474,6 +485,11 @@ export async function chunkComplete(env: Env, uploadId: string): Promise<UploadR
     const etag = etags.get(i);
     if (!etag) throw new HttpError(409, MESSAGES.chunkPartMissing(i + 1));
     parts.push({ partNumber: i + 1, etag });
+  }
+
+  // 同一任务只允许一个 complete 收尾：失败方不得 abort/删对象，否则会破坏成功方结果
+  if (!(await claimChunkComplete(env.DB, task.uploadId))) {
+    throw new HttpError(409, MESSAGES.chunkCompleting);
   }
 
   try {
@@ -493,15 +509,12 @@ export async function chunkComplete(env: Env, uploadId: string): Promise<UploadR
 
     // 落库已成功：清理失败不影响本次上传结果，仅留待 Cron 兜底
     await removeSessionRecord(env.FILE_STORE, task.uploadId);
-    await dropChunkRecords(env, task).catch((e) =>
+    await dropChunkRecords(env.DB, task.uploadId, task.code, false).catch((e) =>
       console.error(JSON.stringify({ event: 'chunk_purge_failed', uploadId: task.uploadId, error: String(e) })),
     );
     return { code: task.code, filename: task.filename, size: obj.size };
   } catch (e) {
-    // 会话可能已完结（大小不符）或仍开着（complete 失败）：清理幂等
-    await purgeChunkArtifacts(env, task);
-    await removeObject(env.FILE_STORE, key);
-    await releaseCodeIfUnused(env, task.code);
+    await purgeChunkArtifacts(env, task, { removeObject: true, dropRecords: true, releaseCode: true });
     throw e;
   }
 }
@@ -509,45 +522,82 @@ export async function chunkComplete(env: Env, uploadId: string): Promise<UploadR
 export async function chunkAbort(env: Env, uploadId: string): Promise<{ ok: true }> {
   const task = await getChunkTask(env.DB, uploadId);
   if (task) {
-    await purgeChunkArtifacts(env, task);
-    await releaseCodeIfUnused(env, task.code);
+    await purgeChunkArtifacts(env, task, { removeObject: false, dropRecords: true, releaseCode: true });
   }
   return { ok: true };
 }
 
-/** 中断 R2 会话（有句柄才可能）+ 清 session 登记对象 + 清 D1 分片记录/任务行；各步独立失败不影响后续清理 */
-async function purgeChunkArtifacts(env: Env, task: ChunkTask): Promise<void> {
+/** 识别 R2 会话已不存在（完成/已中止）错误：可安全移除登记对象 */
+function isMultipartGoneError(e: unknown): boolean {
+  return /NoSuchUpload|not\s*found|not\s*exist|no\s*such|invalid\s*upload|already\s*(?:completed|aborted)|UploadNotFound/i.test(
+    String(e),
+  );
+}
+
+/**
+ * 中断 R2 会话并处理 session 登记对象：确认会话已中止或已不存在才删除登记；
+ * 瞬态失败保留登记，留给孤儿会话清理重试，避免丢失唯一可 abort 的句柄。
+ */
+async function abortSessionAndRecord(
+  env: Env,
+  uploadId: string,
+  key: string,
+  r2UploadId: string,
+): Promise<boolean> {
+  try {
+    await abortMultipartSession(env.FILE_STORE, key, r2UploadId);
+  } catch (e) {
+    if (!isMultipartGoneError(e)) {
+      console.error(JSON.stringify({ event: 'chunk_abort_failed', uploadId, error: String(e) }));
+      return false;
+    }
+  }
+  await removeSessionRecord(env.FILE_STORE, uploadId).catch((e) =>
+    console.error(JSON.stringify({ event: 'chunk_session_remove_failed', uploadId, error: String(e) })),
+  );
+  return true;
+}
+
+interface PurgeOptions {
+  /** 合并失败时主对象可能已生成，需一并删除 */
+  removeObject: boolean;
+  /** false 用于任务行已被事务取走的超时清理，仅回收 R2 会话 */
+  dropRecords: boolean;
+  releaseCode: boolean;
+}
+
+/**
+ * 统一回收分片产物：先中断 R2 会话（保登记重试），再按需删主对象，
+ * 最后单事务释放取件码并删除分片 etag/任务行。瞬态失败不阻断后续清理。
+ */
+async function purgeChunkArtifacts(env: Env, task: ChunkTask, opts: PurgeOptions): Promise<void> {
   if (task.r2UploadId) {
-    await abortMultipartSession(env.FILE_STORE, fileKey(task.code), task.r2UploadId).catch((e) =>
-      console.error(JSON.stringify({ event: 'chunk_abort_failed', uploadId: task.uploadId, error: String(e) })),
+    await abortSessionAndRecord(env, task.uploadId, fileKey(task.code), task.r2UploadId);
+  } else {
+    await removeSessionRecord(env.FILE_STORE, task.uploadId).catch(() => {});
+  }
+  if (opts.removeObject) {
+    let exists = true;
+    try {
+      exists = await codeInUse(env.DB, task.code, task.uploadId);
+    } catch {
+      // DB 状态未知时不删对象，宁可交给孤儿清理也不误删同码文件
+    }
+    if (!exists) await removeObject(env.FILE_STORE, fileKey(task.code));
+  }
+  if (opts.dropRecords) {
+    await dropChunkRecords(env.DB, task.uploadId, task.code, opts.releaseCode).catch((e) =>
+      console.error(JSON.stringify({ event: 'chunk_purge_failed', uploadId: task.uploadId, error: String(e) })),
     );
   }
-  await removeSessionRecord(env.FILE_STORE, task.uploadId).catch((e) =>
-    console.error(JSON.stringify({ event: 'chunk_session_remove_failed', uploadId: task.uploadId, error: String(e) })),
-  );
-  await dropChunkRecords(env, task).catch((e) =>
-    console.error(JSON.stringify({ event: 'chunk_purge_failed', uploadId: task.uploadId, error: String(e) })),
-  );
 }
 
-/** 只清 D1：分片 etag 与任务行 */
-async function dropChunkRecords(env: Env, task: ChunkTask): Promise<void> {
-  await deleteChunkParts(env.DB, task.uploadId);
-  await deleteChunkTask(env.DB, task.uploadId);
-}
-
-/** 已合并但任务残留时，码已归属真实文件，不能再释放（否则与文件抢码） */
-async function releaseCodeIfUnused(env: Env, code: string): Promise<void> {
-  if (!(await getFileByCode(env.DB, code))) await releaseCode(env.DB, code);
-}
-
-/** Cron：回收 6h 未活跃的分片任务并释放取件码 */
+/** Cron：回收 6h 未活跃的分片任务并释放取件码（任务行/码已由 takeStaleChunkTasks 事务收尾） */
 export async function cleanupStaleChunks(env: Env): Promise<number> {
   const tasks = await takeStaleChunkTasks(env.DB, CHUNK_STALE_MS);
   for (const task of tasks) {
     try {
-      await purgeChunkArtifacts(env, task);
-      await releaseCodeIfUnused(env, task.code);
+      await purgeChunkArtifacts(env, task, { removeObject: false, dropRecords: false, releaseCode: false });
     } catch (e) {
       console.error(JSON.stringify({ event: 'stale_chunk_purge_failed', uploadId: task.uploadId, error: String(e) }));
     }
@@ -577,13 +627,12 @@ export async function cleanupOrphanSessions(
     if (task) continue; // 有任务行：交给 cleanupStaleChunks 按 updated_at 处理
 
     const record = await getSessionRecord(env.FILE_STORE, uploadId);
-    if (record?.r2UploadId) {
-      await abortMultipartSession(env.FILE_STORE, record.key, record.r2UploadId).catch((e) =>
-        console.error(JSON.stringify({ event: 'orphan_session_abort_failed', uploadId, error: String(e) })),
-      );
+    if (!record?.r2UploadId) {
+      await removeSessionRecord(env.FILE_STORE, uploadId);
+      aborted += 1;
+      continue;
     }
-    await removeSessionRecord(env.FILE_STORE, uploadId);
-    aborted += 1;
+    if (await abortSessionAndRecord(env, uploadId, record.key, record.r2UploadId)) aborted += 1;
   }
   return aborted;
 }

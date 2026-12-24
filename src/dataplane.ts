@@ -13,35 +13,17 @@ import {
 } from './files';
 import { chunkPut, uploadFile } from './upload';
 import { MESSAGES, getClientIp, publicMessage, statusOf } from './utils';
-import { applyBaselineHeaders, deferTask } from './respond';
+import {
+  deferTask,
+  htmlResponse,
+  jsonResponse,
+  withResponseHeaders,
+} from './respond';
 import { errorPage } from './templates/pages';
 
-/** 统一补齐安全头与 API no-store；流式响应头可写时直接改，不再重建 Response */
+/** 数据面统一策略：安全头 + Vary + API no-store（流式响应不重建 body） */
 function withBaseline(res: Response): Response {
-  const apply = (headers: Headers) => {
-    applyBaselineHeaders(headers);
-    headers.set('Vary', 'Origin');
-    if (!headers.has('Cache-Control')) headers.set('Cache-Control', 'no-store');
-  };
-  try {
-    apply(res.headers);
-    return res;
-  } catch {
-    const headers = new Headers(res.headers);
-    apply(headers);
-    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
-  }
-}
-
-function htmlResponse(html: string, status: number): Response {
-  return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
-}
-
-function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8' },
-  });
+  return withResponseHeaders(res, { apiPath: true, varyOrigin: true });
 }
 
 /** 匹配 /api/download/:code（单段路径）；不匹配返回 null 交给 Hono */

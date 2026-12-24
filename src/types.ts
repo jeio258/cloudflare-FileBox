@@ -31,6 +31,8 @@ export interface ChunkTaskRow {
   updated_at: string;
   /** 升级前的任务没有 R2 会话句柄 */
   r2_upload_id: string | null;
+  /** 正在合并的互斥时间戳；0 表示未合并 */
+  completing_at: number;
 }
 
 /** fc_chunk_parts 行 */
@@ -71,6 +73,8 @@ export interface ChunkTask {
   updatedAt: string;
   /** R2 multipart 会话 id（init 时创建） */
   r2UploadId: string | null;
+  /** 正在合并的互斥时间戳；0 表示未合并 */
+  completingAt: number;
 }
 
 /** 已上传分片的 etag（partIndex 从 0 起，对应 R2 partNumber = partIndex + 1） */

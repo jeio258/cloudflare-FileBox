@@ -857,6 +857,8 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 }
 
 @media (max-width: 719px) {
+  /* 移动端避免 fixed 背景触发整页重绘/滚动卡顿 */
+  body.bg-ready { background-attachment: scroll; }
   .share-grid { flex-direction: column; gap: 20px; }
   .command-box { flex-grow: 0; }
   .code-value { font-size: 34px; letter-spacing: 5px; }

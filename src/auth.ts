@@ -54,20 +54,32 @@ function decodeAdminToken(raw: string): AdminTokenState | null {
 /** 按密码值缓存哈希，避免每次登录重复 PBKDF2，同时避免密码轮换后命中旧值 */
 let cachedSecretHash: { password: string; hash: string } | null = null;
 
-/** 解析当前有效密码哈希：Secret 优先，D1 兜底；D1 异常按"未配置"处理而非 500 */
-async function resolvePasswordHash(env: Env): Promise<string | null> {
+/**
+ * 解析当前全部有效密码哈希：env Secret 与 D1 哈希任一匹配即可登录。
+ * 这样后台/API 改密后 D1 新密码立即生效，同时 Secret 仍可用于恢复（D1 异常也不致 500）。
+ */
+async function resolvePasswordHashes(env: Env): Promise<string[]> {
+  const hashes: string[] = [];
   if (env.ADMIN_PASSWORD) {
     if (cachedSecretHash?.password !== env.ADMIN_PASSWORD) {
       cachedSecretHash = { password: env.ADMIN_PASSWORD, hash: await hashPassword(env.ADMIN_PASSWORD) };
     }
-    return cachedSecretHash.hash;
+    hashes.push(cachedSecretHash.hash);
   }
-  return getSetting(env.DB, CONFIG_KEYS.passwordHash).catch(() => null);
+  const stored = await getSetting(env.DB, CONFIG_KEYS.passwordHash).catch(() => null);
+  if (stored) hashes.push(stored);
+  return [...new Set(hashes)];
+}
+
+async function verifyPassword(input: string, hashes: string[]): Promise<boolean> {
+  if (!hashes.length) return false;
+  const hash = await hashPassword(input);
+  return hashes.some((expected) => timingSafeCompare(hash, expected));
 }
 
 /** 是否已具备可登录的密码（供 /api/status 自检与部署排障） */
 export async function isAdminPasswordConfigured(env: Env): Promise<boolean> {
-  return Boolean(await resolvePasswordHash(env).catch(() => null));
+  return (await resolvePasswordHashes(env).catch(() => [])).length > 0;
 }
 
 /** 收集请求中的管理员 token 候选：Cookie 中所有非空值 + Authorization（Bearer 或裸 token） */
@@ -114,15 +126,15 @@ export async function isAdminAuthed(c: Ctx, env: Env): Promise<boolean> {
 }
 
 export async function login(c: Ctx, env: Env, inputPassword: string): Promise<LoginResult> {
-  const expected = await resolvePasswordHash(env);
-  if (!expected) return { success: false, error: MESSAGES.passwordUnconfigured, status: 401 };
+  const hashes = await resolvePasswordHashes(env);
+  if (!hashes.length) return { success: false, error: MESSAGES.passwordUnconfigured, status: 401 };
 
   const ip = getClientIp(c.req.raw.headers) || 'unknown';
   if (!(await allowRate(env.DB, 'login', ip))) {
     return { success: false, error: RATE_LIMITS.login.message, status: 429 };
   }
 
-  if (!timingSafeCompare(await hashPassword(inputPassword), expected)) {
+  if (!(await verifyPassword(inputPassword, hashes))) {
     return { success: false, error: MESSAGES.passwordWrong, status: 401 };
   }
 
@@ -159,9 +171,9 @@ export async function changePassword(
     throw new HttpError(422, MESSAGES.passwordTooShort(ADMIN_MIN_PASSWORD_LEN));
   }
 
-  const expected = await resolvePasswordHash(env);
-  if (expected) {
-    if (!timingSafeCompare(await hashPassword(currentPassword), expected)) {
+  const hashes = await resolvePasswordHashes(env);
+  if (hashes.length) {
+    if (!(await verifyPassword(currentPassword, hashes))) {
       throw new HttpError(401, MESSAGES.currentPasswordWrong);
     }
   } else if (!(await isAdminAuthed(c, env))) {

@@ -111,7 +111,7 @@ await check('/api/status', async () => {
 
 await check('普通上传 → 下载内容一致', async () => {
   const body = `smoke-${ts}`;
-  const res = await req(`/api/upload?code=${9000 + (ts % 900)}&expire_style=minute&expire_value=5`, {
+  const res = await req('/api/upload?expire_style=minute&expire_value=5', {
     method: 'POST',
     headers: { 'X-Filename': 'smoke.txt', 'Content-Type': 'text/plain' },
     body,

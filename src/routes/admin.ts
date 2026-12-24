@@ -1,6 +1,6 @@
 /**
  * 管理后台与自检路由：面板、设置、登录/登出、删除、清理、/api/init、/api/status。
- * 表单类操作一律 302 回面板，JSON 类走 respond 的 json 出口。
+ * 表单类操作一律 303 PRG 回面板，JSON 类走 respond 的 json 出口。
  */
 
 import type { Hono } from 'hono';
@@ -21,9 +21,14 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
     const config = await getConfig(c.env);
     if (!(await isAdminAuthed(c, c.env))) return c.html(adminLoginPage(undefined, config.wallpaperUrl));
 
-    const page = Math.max(1, Number(c.req.query('page')) || 1);
     const filters = fileFilters(c);
-    const { files, total } = await listFiles(c.env.DB, page, ADMIN_PAGE_SIZE, filters);
+    let page = Math.max(1, Math.floor(Number(c.req.query('page')) || 1));
+    let { files, total } = await listFiles(c.env.DB, page, ADMIN_PAGE_SIZE, filters);
+    const totalPages = Math.max(1, Math.ceil(total / ADMIN_PAGE_SIZE));
+    if (page > totalPages) {
+      page = totalPages;
+      ({ files } = await listFiles(c.env.DB, page, ADMIN_PAGE_SIZE, filters));
+    }
     const used = await getStorageUsed(c.env.DB).catch(() => 0);
     return c.html(
       adminPanel(files, total, page, filters, { used, limit: config.maxTotalStorage }, config.wallpaperUrl),
@@ -70,9 +75,9 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
   app.post('/admin/login', async (c) => {
     const body = await c.req.parseBody();
     const result = await login(c, c.env, typeof body['password'] === 'string' ? body['password'] : '');
-    return result.success
-      ? c.redirect('/admin', 303)
-      : c.html(adminLoginPage(result.error), result.status);
+    if (result.success) return c.redirect('/admin', 303);
+    noStore(c);
+    return c.html(adminLoginPage(result.error), result.status);
   });
 
   // 页面链接用 GET，API 客户端可用 POST

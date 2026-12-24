@@ -17,7 +17,7 @@ export async function putFileObject(
   });
 }
 
-export async function putThumbObject(bucket: R2Bucket, code: string, data: ArrayBuffer): Promise<void> {
+export async function putThumbObject(bucket: R2Bucket, code: string, data: Uint8Array): Promise<void> {
   await bucket.put(thumbKey(code), data, {
     httpMetadata: { contentType: 'image/webp' },
   });
@@ -90,21 +90,35 @@ export async function abortMultipartSession(
 export async function putSessionRecord(
   bucket: R2Bucket,
   uploadId: string,
-  record: { r2UploadId: string; key: string; code: string },
+  record: SessionRecord,
 ): Promise<void> {
   await bucket.put(sessionKey(uploadId), JSON.stringify(record), {
     httpMetadata: { contentType: 'application/json' },
   });
 }
 
-export async function getSessionRecord(
-  bucket: R2Bucket,
-  uploadId: string,
-): Promise<{ r2UploadId: string; key: string; code: string } | null> {
+export interface SessionRecord {
+  r2UploadId: string;
+  key: string;
+  code: string;
+}
+
+export async function getSessionRecord(bucket: R2Bucket, uploadId: string): Promise<SessionRecord | null> {
   const obj = await bucket.get(sessionKey(uploadId));
   if (!obj) return null;
   try {
-    return JSON.parse(await obj.text());
+    const parsed = JSON.parse(await obj.text()) as Partial<SessionRecord>;
+    if (
+      typeof parsed.r2UploadId !== 'string' ||
+      !parsed.r2UploadId ||
+      typeof parsed.key !== 'string' ||
+      !parsed.key ||
+      typeof parsed.code !== 'string' ||
+      !parsed.code
+    ) {
+      return null;
+    }
+    return { r2UploadId: parsed.r2UploadId, key: parsed.key, code: parsed.code };
   } catch {
     return null;
   }
@@ -121,7 +135,7 @@ async function listObjectsByPrefix(bucket: R2Bucket, prefix: string): Promise<R2
   do {
     const listed = await bucket.list({ prefix, cursor });
     objects.push(...listed.objects);
-    cursor = listed.truncated ? listed.cursor : undefined;
+    cursor = listed.truncated && listed.cursor ? listed.cursor : undefined;
   } while (cursor);
   return objects;
 }

@@ -33,9 +33,45 @@ const BASELINE_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
 };
 
-/** 统一补齐全站安全头：流式响应头可写时直接改，不再重建 Response */
-export function applyBaselineHeaders(headers: Headers): void {
+export interface ResponseHeaderOptions {
+  /** /api/* 默认禁止共享缓存；已有 Cache-Control（如 immutable 静态/缩略图）保留自身策略 */
+  apiPath?: boolean;
+  /** 数据面绕过 Hono cors 时需自行声明 Vary: Origin */
+  varyOrigin?: boolean;
+}
+
+/** 统一补齐全站安全头与缓存策略（Hono 中间件、onError、数据面共用同一规则） */
+export function applyResponseHeaders(headers: Headers, opts: ResponseHeaderOptions = {}): void {
   for (const [k, v] of Object.entries(BASELINE_HEADERS)) headers.set(k, v);
+  if (opts.varyOrigin) headers.set('Vary', 'Origin');
+  if (opts.apiPath && !headers.has('Cache-Control')) headers.set('Cache-Control', 'no-store');
+}
+
+/**
+ * 给任意 Response 补齐策略头：响应头可写时直接修改，避免复制流式响应体；
+ * 不可写（如 c.html()/c.json() 复用响应）时才重建 Response。
+ */
+export function withResponseHeaders(res: Response, opts: ResponseHeaderOptions = {}): Response {
+  try {
+    applyResponseHeaders(res.headers, opts);
+    return res;
+  } catch {
+    const headers = new Headers(res.headers);
+    applyResponseHeaders(headers, opts);
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+  }
+}
+
+/** 数据面（绕过 Hono）使用的原生响应构造器 */
+export function htmlResponse(html: string, status = 200): Response {
+  return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+}
+
+export function jsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  });
 }
 
 /** 安全调度后台任务：有 executionCtx 走 waitUntil，否则退化为等待任务完成 */

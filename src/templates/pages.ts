@@ -1,4 +1,5 @@
 import type { FileRecord } from '../types';
+import { displayFilename } from '../files';
 import {
   ADMIN_PAGE_SIZE,
   CHUNK_SIZE,
@@ -261,11 +262,11 @@ ${codeBoxes({ groupId: 'pickupBoxes', hiddenId: 'pickupCode', name: 'code', auto
 
 /** 元信息行：大小 / 下载次数 / 过期时间 */
 function fileMeta(file: FileRecord): string {
-  const expireDate = new Date(file.expireAt);
+  const expireTime = new Date(file.expireAt).getTime();
   const expireStr =
-    expireDate.getTime() - Date.now() > MAX_CONFIG_EXPIRE_DAYS * 86400000
+    !Number.isFinite(expireTime) || expireTime - Date.now() > MAX_CONFIG_EXPIRE_DAYS * 86400000
       ? '永久有效'
-      : `过期: ${expireDate.toLocaleDateString('zh-CN')}`;
+      : `过期: ${new Date(expireTime).toLocaleDateString('zh-CN')}`;
   const dlInfo =
     file.maxDownloads < 0
       ? `已下载 ${file.downloadCount} 次`
@@ -364,7 +365,7 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
 
   const left = `
         ${pageHeader('取件')}
-        <div class="share-title">${escapeHtml(file.filename)}</div>
+        <div class="share-title">${escapeHtml(displayFilename(file))}</div>
         <div class="command-box" style="align-items:center;justify-content:center">
           ${file.hasThumb ? `<img class="thumb" src="/api/thumb/${file.code}" alt="预览" loading="lazy">` : fileIconSvg()}
           <a id="dlBtn" href="/api/download/${file.code}" class="btn btn-primary btn-auto">下载文件</a>
@@ -383,8 +384,10 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
           var MIN = ${DOWNLOAD_PARALLEL_MIN};
           var MAX = ${DOWNLOAD_PARALLEL_MAX};
           var CHUNK = ${DOWNLOAD_PARALLEL_CHUNK};
-          // 中等体积才启用并行分段：小文件单流已够快，超大文件避免浏览器内存压力
+          // 中等体积且不限下载次数才启用并行分段：小文件单流已够快，超大文件避免内存压力；
+          // 限次文件走单请求，服务端严格按请求计数，避免 Range 偏移绕过 max_downloads
           if (SIZE <= MIN || SIZE > MAX) return;
+          if (${inlineJson(file.maxDownloads)} >= 0) return;
           var net = transferNetwork();
           if (net.saveData) return;
           var CONCURRENCY = downloadConcurrency(net);
@@ -404,7 +407,7 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
             if (!done && now - lastPaint < 120) return;
             lastPaint = now;
             var pct = SIZE ? Math.min(100, Math.round((total / SIZE) * 100)) : 0;
-            bar.style.width = pct + '%';
+            bar.style.width = done ? '100%' : pct + '%';
             if (done) { status.textContent = note || ('下载完成 · ' + fmtBytes(total)); return; }
             var sp = meter(total);
             status.textContent = pct + '% · ' + fmtBytes(total) + ' / ' + fmtBytes(SIZE) + (sp ? ' · ' + sp : '');
@@ -416,7 +419,7 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
             window.location.href = btn.getAttribute('href');
           }
 
-          function loadSegment(idx, onHeaders) {
+          function loadSegment(idx, onHeaders, signal) {
             var start = idx * CHUNK;
             var end = Math.min(SIZE, start + CHUNK) - 1;
             var attempt = 0;
@@ -426,6 +429,7 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
               if (attempt > 0) { total -= segLoaded[idx]; segLoaded[idx] = 0; }
               return fetch(btn.getAttribute('href'), {
                 credentials: 'same-origin',
+                signal: signal,
                 headers: { Range: 'bytes=' + start + '-' + end }
               }).then(function (res) {
                 notifyHeaders();
@@ -451,6 +455,7 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
                 }
                 return pump();
               }).catch(function (err) {
+                if (signal && signal.aborted) throw err;
                 attempt += 1;
                 if (attempt < TRANSFER_MAX_ATTEMPTS) {
                   return new Promise(function (r) { setTimeout(r, transferRetryDelay(attempt)); }).then(once);
@@ -475,6 +480,7 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
             meter = speedMeter();
             paint(false);
 
+            var ctrl = new AbortController();
             var next = 1;
             var failed = false;
             var fellBack = false;
@@ -485,6 +491,7 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
             function doFallback() {
               if (fellBack) return;
               fellBack = true;
+              ctrl.abort();
               // 首段已计数后不再自动转原生，避免同一文件被记两次（有次数限制时会直接 403）
               if (counted) {
                 reset();
@@ -496,7 +503,7 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
             function runWorker() {
               if (failed || next >= segCount) return Promise.resolve();
               var idx = next++;
-              return loadSegment(idx, null).then(function (buf) {
+              return loadSegment(idx, null, ctrl.signal).then(function (buf) {
                 segs[idx] = buf;
                 return runWorker();
               }, function (err) {
@@ -505,7 +512,7 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
               });
             }
 
-            var first = loadSegment(0, onFirstHeaders).then(function (buf) {
+            var first = loadSegment(0, onFirstHeaders, ctrl.signal).then(function (buf) {
               segs[0] = buf;
               onFirstHeaders();
               return buf;
@@ -518,7 +525,9 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
             var rest = startGate.then(function () {
               if (failed) return [];
               var list = [];
-              for (var w = 0; w < CONCURRENCY; w++) list.push(runWorker());
+              // 首段已占一个并发位：总并发 = 1 + (CONCURRENCY - 1) = CONCURRENCY
+              var lanes = Math.max(1, CONCURRENCY - 1);
+              for (var w = 0; w < lanes; w++) list.push(runWorker());
               return Promise.all(list);
             });
 

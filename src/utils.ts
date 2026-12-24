@@ -28,6 +28,9 @@ export const ADMIN_PAGE_SIZE = 50;
 export const DEFAULT_MAX_SIZE = 300 * 1024 * 1024;
 export const DEFAULT_EXPIRE_DAYS = 7;
 export const MAX_TEXT_BYTES = 512 * 1024;
+/** 文本表单/JSON 请求体上限（覆盖 URL 编码放大与字段开销） */
+export const MAX_TEXT_BODY_BYTES = MAX_TEXT_BYTES * 4 + 64 * 1024;
+export const MAX_JSON_BODY_BYTES = 64 * 1024;
 /** 缩略图上限：浏览器端生成的 webp，不大于 128KB */
 export const MAX_THUMB_BYTES = 128 * 1024;
 /** 配置项硬上限，防误配 */
@@ -64,6 +67,8 @@ export const MESSAGES = {
   chunkTooLarge: `分片超过 ${Math.floor(CHUNK_SIZE / 1024 / 1024)}MB`,
   chunkPartMissing: (n: number) => `缺少第 ${n} 片，请先上传`,
   chunkSizeMismatch: (got: number, want: number) => `分片总大小与声明不一致（${got} ≠ ${want}）`,
+  chunkPartSizeInvalid: (part: number, got: number, want: number) => `第 ${part} 片大小不正确（${got} ≠ ${want}）`,
+  chunkCompleting: '上传任务正在合并或已完成，请稍后重试',
   turnstileRequired: '请先完成人机校验',
   turnstileFailed: '人机校验未通过，请重试',
   uploadDisabled: '游客上传已关闭，请先登录',
@@ -79,6 +84,7 @@ export const MESSAGES = {
   textEmpty: '文本内容不能为空',
   textTooLong: (maxKb: number) => `文本过长，最大支持 ${maxKb}KB`,
   invalidFileSize: '无效的文件大小',
+  bodyTooLarge: (maxKb: number) => `请求体过大，最大支持 ${maxKb}KB`,
   chunkCountMismatch: (expected: number) => `分片数量应为 ${expected}`,
   passwordRequired: '密码不能为空',
   passwordWrong: '密码错误',
@@ -187,6 +193,12 @@ export function sanitizeFilename(raw: string | undefined, fallback = '未命名'
   return name || fallback;
 }
 
+/** MIME 类型归一化：去控制字符/换行并限长，非法回退二进制流（防止拼进响应头时报错） */
+export function normalizeMimeType(raw: string | null | undefined): string {
+  const v = (raw ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120);
+  return v || 'application/octet-stream';
+}
+
 /** 文本摘要：折叠空白后截断，用作文本分享的展示标题 */
 export function summarize(text: string, limit = 50): string {
   const flat = text.replace(/\s+/g, ' ');
@@ -266,7 +278,7 @@ export function timingSafeCompare(a: string, b: string): boolean {
 
 export const toInt = (v: unknown, fallback: number): number => {
   const n = typeof v === 'number' ? v : parseInt(String(v ?? ''), 10);
-  return Number.isFinite(n) ? n : fallback;
+  return Number.isFinite(n) ? Math.trunc(n) : fallback;
 };
 
 /** 正整数并夹取上限，非法值回落默认 */
