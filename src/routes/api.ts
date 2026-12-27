@@ -15,7 +15,7 @@ import { enforceRateFor } from '../rate';
 import { MAX_THUMB_BYTES, MESSAGES, getClientIp, isValidCode, toInt } from '../utils';
 import { generateQRCodeGIF } from '../qr';
 import { cached } from '../cache';
-import { html, json, text, baseUrlOf, codeOf, isHead, pathParam, IMMUTABLE_CACHE } from '../respond';
+import { html, json, text, baseUrlOf, codeOf, deferTask, isHead, pathParam, IMMUTABLE_CACHE } from '../respond';
 
 export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
   // 上传数据面（POST /api/upload、PUT /api/upload/chunk/:upload_id/:index）在入口分流，此处不再注册
@@ -62,15 +62,23 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get(
     '/api/text/:code',
     text(async (c) => {
+      const head = isHead(c);
       const lookup = await resolveShare(c.env, codeOf(c), {
         count: true,
-        isHead: isHead(c),
+        isHead: head,
         textOnly: true,
         clientIp: getClientIp(c.req.raw.headers),
+        defer: (task) => {
+          void deferTask(c, task);
+        },
       });
       if (lookup.status === 'notFound') return c.text('Not found', 404);
       if (lookup.status === 'maxExceeded') return c.text('Max downloads exceeded', 403);
       if (lookup.status === 'rangeNotSatisfiable') return c.text('Range Not Satisfiable', 416);
+      if (head) {
+        await lookup.obj.body?.cancel().catch(() => {});
+        return c.body(null, 200);
+      }
       return c.text(await lookup.obj.text());
     }),
   );

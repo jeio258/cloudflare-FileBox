@@ -17,6 +17,7 @@ import {
   dropChunkRecords,
   extendCodeReservation,
   codeInUse,
+  deleteFileByCode,
   getChunkTask,
   getStorageUsed,
   insertChunkTask,
@@ -200,7 +201,36 @@ type FileMeta = Omit<NewFile, 'code' | 'size'>;
  * 主对象已写入 R2 后写 D1；任何失败统一回滚主对象与取件码。
  * R2 key 由取件码唯一决定，删除幂等。
  */
-async function finalizeUpload(env: Env, code: string, meta: FileMeta, write: () => Promise<number>): Promise<number> {
+async function finalizeUpload(
+  env: Env,
+  code: string,
+  meta: FileMeta,
+  write: () => Promise<number>,
+  knownSize?: number,
+): Promise<number> {
+  // 大小已知（文本）：R2 与 D1 并行落库，省一次跨区往返；任一失败按成功侧回滚
+  if (knownSize !== undefined) {
+    const [w, i] = await Promise.allSettled([
+      write(),
+      insertFile(env.DB, { code, size: knownSize, ...meta }),
+    ]);
+    if (w.status === 'fulfilled' && i.status === 'fulfilled') return w.value;
+    if (i.status === 'fulfilled') {
+      await deleteFileByCode(env.DB, code).catch((e) =>
+        console.error(JSON.stringify({ event: 'upload_rollback_db_failed', code, error: String(e) })),
+      );
+    }
+    if (w.status === 'fulfilled' || i.status === 'fulfilled') {
+      try {
+        // 仅在无其它文件/分片任务占用同码时删除对象，避免误伤
+        if (!(await codeInUse(env.DB, code))) await removeObject(env.FILE_STORE, fileKey(code));
+      } catch {
+        // DB 状态未知时保留对象，交给孤儿对象清理兜底
+      }
+    }
+    await releaseCodeIfUnused(env.DB, code).catch(() => {});
+    throw (w.status === 'rejected' ? w.reason : (i as PromiseRejectedResult).reason);
+  }
   try {
     const size = await write();
     await insertFile(env.DB, { code, size, ...meta });
@@ -281,17 +311,26 @@ export async function uploadFile(env: Env, request: Request): Promise<UploadResu
 
 export async function uploadText(env: Env, request: Request): Promise<TextResult> {
   const configPromise = getConfig(env);
-  const contentType = request.headers.get('content-type') || '';
-  const bytes = await readRequestBytes(request, MAX_TEXT_BODY_BYTES, (max) =>
-    MESSAGES.bodyTooLarge(Math.floor(max / 1024)),
-  );
-  const form = await new Request('http://fcb.local/', {
-    method: 'POST',
-    headers: { 'Content-Type': contentType },
-    body: bytes as unknown as BodyInit,
-  })
-    .formData()
-    .catch(() => null);
+  const declared = contentLengthOf(request.headers);
+  const tooLarge = () => MESSAGES.bodyTooLarge(Math.floor(MAX_TEXT_BODY_BYTES / 1024));
+  if (declared !== null && declared > MAX_TEXT_BODY_BYTES) throw new HttpError(413, tooLarge());
+
+  let form: FormData | null;
+  if (declared !== null) {
+    // 已知长度且在上限内：直接交原生表单解析，避免先读进内存再二次解析
+    form = await request.formData().catch(() => null);
+  } else {
+    // 未知长度（chunked）：流式限长读入后再解析，保留内存保护
+    const bytes = await readRequestBytes(request, MAX_TEXT_BODY_BYTES, tooLarge);
+    const contentType = request.headers.get('content-type') || '';
+    form = await new Request('http://fcb.local/', {
+      method: 'POST',
+      headers: { 'Content-Type': contentType },
+      body: bytes as unknown as BodyInit,
+    })
+      .formData()
+      .catch(() => null);
+  }
   if (!form) throw new HttpError(422, MESSAGES.bodyRequired);
   const config = await configPromise;
 
@@ -333,6 +372,7 @@ export async function uploadText(env: Env, request: Request): Promise<TextResult
       await putFileObject(env.FILE_STORE, fileKey(code), text, { contentType: 'text/plain', filename: title });
       return size;
     },
+    size,
   );
   return { code, title, size: sizeWritten };
 }

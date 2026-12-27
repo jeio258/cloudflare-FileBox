@@ -306,59 +306,50 @@ function shareGrid(left: string, code: string, shareUrl: string): string {
   return `<div class="share-grid"><div class="share-left">${left}</div>${shareRightPanel(code, shareUrl)}</div>`;
 }
 
-export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): string {
+export interface TextViewState {
+  text?: string;
+  error?: string;
+}
+
+export function filePage(
+  file: FileRecord,
+  baseUrl: string,
+  wallpaperUrl = '',
+  textView?: TextViewState,
+): string {
   const shareUrl = `${baseUrl}/r/${file.code}`;
 
-  // 文本分享：内容由客户端拉取（含查看计数与超时处理）
+  // 文本分享：正文由服务端一次请求内读取并内联（含计数与上限处理），不再由客户端二次拉取
   if (file.isText) {
+    const error = textView?.error;
+    const content =
+      error !== undefined
+        ? `<div class="command-text" id="textContent" style="color:var(--color-danger)">${escapeHtml(error)}</div>`
+        : `<div class="command-text" id="textContent">${escapeHtml(textView?.text ?? '')}</div>`;
+    const copyBtn =
+      error !== undefined
+        ? ''
+        : `<button class="btn-copy-cmd" id="copyAllBtn" onclick="copyAllText(this)">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+            <span>复制全文</span>
+          </button>`;
     const left = `
         ${pageHeader('取件')}
         <div class="share-title">文本</div>
         <div class="command-box">
-          <div class="command-text" id="textContent">加载中…</div>
-          <button class="btn-copy-cmd" id="copyAllBtn" hidden onclick="copyAllText(this)">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-            <span>复制全文</span>
-          </button>
+          ${content}
+          ${copyBtn}
         </div>
         ${fileMeta(file)}
         <script>
         function copyAllText(el) {
-          navigator.clipboard.writeText(window.__shareText || '').then(function () {
+          var box = document.getElementById('textContent');
+          navigator.clipboard.writeText(box ? box.textContent : '').then(function () {
             var s = el.querySelector('span');
             s.textContent = '已复制';
             setTimeout(function () { s.textContent = '复制全文'; }, 1500);
           });
         }
-        (function () {
-          var LOAD_FAIL = '内容加载失败，请稍后重试。';
-          var el = document.getElementById('textContent');
-          var ctrl = new AbortController();
-          var timer = setTimeout(function () { ctrl.abort(); }, 8000);
-          function fail(msg) {
-            clearTimeout(timer);
-            el.textContent = msg;
-            el.style.color = 'var(--color-danger)';
-          }
-          fetch('/api/text/${file.code}', { signal: ctrl.signal })
-            .then(function (r) {
-              clearTimeout(timer);
-              if (r.status === 403) { fail('该内容已达最大查看次数。'); return null; }
-              if (r.status === 404) { fail('内容不存在或已被清理。'); return null; }
-              if (!r.ok) { fail(LOAD_FAIL); return null; }
-              return r.text();
-            })
-            .then(function (t) {
-              if (t === null) return;
-              window.__shareText = t;
-              el.textContent = t;
-              document.getElementById('copyAllBtn').hidden = false;
-            })
-            .catch(function (err) {
-              if (err.name === 'AbortError') fail('加载超时，请刷新重试。');
-              else fail(LOAD_FAIL);
-            });
-        })();
         </script>`;
     return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl, '查看并下载 FileCodeBox 分享的文件或文本。');
   }
@@ -416,7 +407,8 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
           function fallback(note) {
             reset();
             status.textContent = note;
-            window.location.href = btn.getAttribute('href');
+            // 回退原生下载属于同一次逻辑下载的续传：带 cont=1，仅对不限次数文件跳过重复计数
+            window.location.href = btn.getAttribute('href') + '?cont=1';
           }
 
           function loadSegment(idx, onHeaders, signal) {
@@ -427,7 +419,7 @@ export function filePage(file: FileRecord, baseUrl: string, wallpaperUrl = ''): 
             function notifyHeaders() { if (!started) { started = true; if (onHeaders) onHeaders(); } }
             function once() {
               if (attempt > 0) { total -= segLoaded[idx]; segLoaded[idx] = 0; }
-              return fetch(btn.getAttribute('href'), {
+              return fetch(btn.getAttribute('href') + (attempt > 0 ? '?cont=1' : ''), {
                 credentials: 'same-origin',
                 signal: signal,
                 headers: { Range: 'bytes=' + start + '-' + end }

@@ -325,6 +325,21 @@ export async function deleteFileRecords(
   invalidateStorageUsed();
 }
 
+/** 按取件码删除单条文件记录并释放无主码（上传并行落库失败回滚用） */
+export async function deleteFileByCode(db: D1Database, code: string): Promise<void> {
+  await db.batch([
+    db.prepare('DELETE FROM fc_files WHERE code = ?').bind(code),
+    db
+      .prepare(
+        `DELETE FROM fc_used_codes WHERE code = ?
+           AND NOT EXISTS (SELECT 1 FROM fc_files WHERE code = ?)
+           AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code = ?)`,
+      )
+      .bind(code, code, code),
+  ]);
+  invalidateStorageUsed();
+}
+
 /** 列出已过期文件记录（先清理 R2 再删记录，避免码复用后被旧清理误删新对象） */
 export async function listExpiredFiles(db: D1Database): Promise<FileRecord[]> {
   const rows = await db

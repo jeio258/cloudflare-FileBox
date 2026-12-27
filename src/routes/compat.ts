@@ -108,6 +108,7 @@ register(api, 'get', '/share/download', compat(async (c) => {
     clientIp: getClientIp(c.req.raw.headers),
     rangeHeader: c.req.header('range'),
     ifRange: c.req.header('if-range'),
+    continuation: c.req.query('cont') === '1',
     defer: (task) => {
       void deferTask(c, task);
     },

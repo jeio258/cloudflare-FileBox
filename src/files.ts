@@ -81,10 +81,36 @@ async function cancelBody(obj: R2ObjectBody): Promise<void> {
   await obj.body?.cancel().catch(() => {});
 }
 
+export type CountMode = 'none' | 'increment' | 'claim' | 'defer';
+
 /**
- * 解析取件码。count=true 且非 HEAD 时计数：
- * - 有次数上限的文件严格按“每次数据请求一次计数”原子递增（不允许用 Range 偏移绕过上限）；
- * - 不限次数文件保留分段下载去重：首段计数/补计，后续偏移段不再计数，普通整文件计数可后台延迟。
+ * 计数唯一判定：
+ * - 限次文件：每个数据请求都严格原子 +1，忽略续传标记（Range 偏移无法绕过上限）；
+ * - 不限次文件：一次逻辑下载只计一次；同一次下载的续传/重试/回退请求带 continuation 时跳过；
+ *   无 Range 且调用方可 defer 时丢后台，无 Range 或 Range 从 0 起时同步 +1，
+ *   Range 偏移 > 0 且从未计过（外部续传/后缀请求）时原子补计一次。
+ */
+export function countModeOf(
+  file: Pick<FileRecord, 'maxDownloads' | 'downloadCount'>,
+  opts: {
+    count: boolean;
+    isHead: boolean;
+    range?: ByteRange;
+    continuation?: boolean;
+    hasDefer: boolean;
+  },
+): CountMode {
+  if (!opts.count || opts.isHead) return 'none';
+  if (file.maxDownloads >= 0) return 'increment';
+  if (opts.continuation) return 'none';
+  if (!opts.range) return opts.hasDefer ? 'defer' : 'increment';
+  if (opts.range.offset === 0) return 'increment';
+  return file.downloadCount === 0 ? 'claim' : 'none';
+}
+
+/**
+ * 解析取件码。count=true 且非 HEAD 时按 countModeOf 计数：
+ * 限次文件严格每请求计数；不限次文件分段去重，续传/重试/回退（continuation）不再重复计数。
  * HEAD 不计数，但上限已满时与 GET 一样返回 maxExceeded；textOnly=true 时非文本记录视为不存在。
  */
 export async function resolveShare(
@@ -97,6 +123,8 @@ export async function resolveShare(
     clientIp?: string;
     rangeHeader?: string | null;
     ifRange?: string | null;
+    /** 同一次逻辑下载的续传/重试/回退请求：仅对不限次数文件生效 */
+    continuation?: boolean;
     /** 计数可丢后台时（ctx.waitUntil）的调度器 */
     defer?: (task: Promise<unknown>) => void;
   },
@@ -143,20 +171,23 @@ export async function resolveShare(
     }
   }
 
+  const mode = countModeOf(file, {
+    count: opts.count,
+    isHead: opts.isHead,
+    range,
+    continuation: Boolean(opts.continuation),
+    hasDefer: Boolean(opts.defer),
+  });
   let countTask: Promise<boolean> | null = null;
   let countFailureIsMax = false;
   let deferCount = false;
-  if (opts.count && !opts.isHead) {
-    if (limited) {
-      countTask = incrementDownload(env.DB, code);
-      countFailureIsMax = true;
-    } else if (!range && opts.defer) {
-      deferCount = true;
-    } else if (!range || range.offset === 0) {
-      countTask = incrementDownload(env.DB, code);
-    } else if (file.downloadCount === 0) {
-      countTask = claimFirstDownload(env.DB, code);
-    }
+  if (mode === 'increment') {
+    countTask = incrementDownload(env.DB, code);
+    countFailureIsMax = limited;
+  } else if (mode === 'claim') {
+    countTask = claimFirstDownload(env.DB, code);
+  } else if (mode === 'defer') {
+    deferCount = true;
   }
 
   let counted: boolean | null = null;
@@ -177,6 +208,56 @@ export async function resolveShare(
     opts.defer(incrementDownload(env.DB, code).catch(() => false));
   }
   return { status: 'ok', file, obj, range };
+}
+
+export type TextView =
+  | { status: 'ok'; text: string }
+  | { status: 'maxExceeded' }
+  | { status: 'notFound' };
+
+/**
+ * 文本取件页专用：一次请求内完成“上限判断 + 计数 + 读取 R2 正文”，
+ * 正文直接内联进页面，避免页面加载后再二次请求 /api/text/:code。
+ * objPromise 可由调用方与 D1 查询并行预取；未提供时自行读取。
+ */
+export async function loadTextView(
+  env: Env,
+  file: FileRecord,
+  opts: {
+    defer?: (task: Promise<unknown>) => void;
+    objPromise?: Promise<R2ObjectBody | null>;
+  } = {},
+): Promise<TextView> {
+  const limited = file.maxDownloads >= 0;
+  if (limited && file.downloadCount >= file.maxDownloads) return { status: 'maxExceeded' };
+
+  const mode = countModeOf(file, {
+    count: true,
+    isHead: false,
+    continuation: false,
+    hasDefer: Boolean(opts.defer),
+  });
+  let countTask: Promise<boolean> | null = null;
+  let countFailureIsMax = false;
+  let deferCount = false;
+  if (mode === 'increment') {
+    countTask = incrementDownload(env.DB, file.code);
+    countFailureIsMax = limited;
+  } else if (mode === 'defer') {
+    deferCount = true;
+  }
+
+  const objPromise = opts.objPromise ?? env.FILE_STORE.get(fileKey(file.code));
+  const [obj, counted] = await Promise.all([objPromise, countTask ?? Promise.resolve(null)]);
+  if (!obj) return { status: 'notFound' };
+  if (countFailureIsMax && counted === false) {
+    await cancelBody(obj);
+    return { status: 'maxExceeded' };
+  }
+  if (deferCount && opts.defer) {
+    opts.defer(incrementDownload(env.DB, file.code).catch(() => false));
+  }
+  return { status: 'ok', text: await obj.text() };
 }
 
 /**

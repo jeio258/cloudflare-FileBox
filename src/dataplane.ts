@@ -100,6 +100,8 @@ export async function handleDownloadDataPlane(
       clientIp: getClientIp(request.headers),
       rangeHeader: request.headers.get('range'),
       ifRange: request.headers.get('if-range'),
+      // 同一次逻辑下载的续传/重试/回退请求：仅不限次数文件跳过计数
+      continuation: new URL(request.url).searchParams.get('cont') === '1',
       defer: (task) => {
         void deferTask(ctx, task);
       },
