@@ -1,7 +1,3 @@
-/**
- * FileCodeBox 无头浏览器真实测试
- * 测试完整流程：首页加载 → 文本上传 → 取件查看 → 文件上传 → 下载
- */
 import { chromium } from 'playwright';
 
 const BASE_URL = process.env.BASE_URL || 'https://filebox.994613.xyz';
@@ -15,10 +11,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const isTransientNavError = (err) => {
   const message = typeof err?.message === 'string' ? err.message : '';
   if (TRANSIENT_NAV_PATTERN.test(message)) return true;
-  // Playwright 导航超时文案为 "page.goto: Timeout 30000ms exceeded."，属于可重试瞬态。
   return /timeout|timed out/i.test(message);
 };
-// 仅重试幂等页面导航（GET），不包裹任何点击/提交动作，避免重复上传或重复提交。
 const gotoWithRetry = async (page, url, options = {}) => {
   const opts = { timeout: NAV_TIMEOUT_MS, ...options };
   let lastError;
@@ -35,7 +29,6 @@ const gotoWithRetry = async (page, url, options = {}) => {
 };
 
 async function test() {
-  // 统一走系统 Chrome：CHROME_PATH 优先，否则用 Playwright 的 chrome 通道
   const browser = await chromium.launch({
     headless: true,
     ...(process.env.CHROME_PATH
@@ -61,7 +54,6 @@ async function test() {
 
   const results = {};
 
-  // ===== 1. 首页加载 =====
   console.log('=== 测试 1: 首页加载 ===');
   try {
     const resp = await gotoWithRetry(page, BASE_URL + '/', { waitUntil: 'networkidle', timeout: 30000 });
@@ -70,7 +62,6 @@ async function test() {
     const h1 = await page.locator('h1').first().textContent();
     results.home.title = title;
     results.home.h1 = h1;
-    // 检查关键元素
     results.home.hasUploadForm = await page.locator('#uploadForm').count() > 0;
     results.home.hasTextPanel = await page.locator('#tab-text').count() > 0;
     results.home.hasRetrieveInput = await page.locator('input[name="code"]').count() > 0;
@@ -83,11 +74,9 @@ async function test() {
     console.log(`  ❌ 错误: ${e.message}`);
   }
 
-  // ===== 2. 文本上传 =====
   console.log('\n=== 测试 2: 文本上传 ===');
   let textCode = null;
   try {
-    // 切换到文本面板
     await page.click('[data-tab="text"]');
     await page.waitForTimeout(500);
     const textContent = '无头浏览器测试文本内容 ' + Date.now();
@@ -95,11 +84,9 @@ async function test() {
     await page.click('#textSubmitBtn');
     await page.waitForURL(/\/r\/\d{4}/, { timeout: 30000 });
     await page.waitForLoadState('networkidle', { timeout: 30000 });
-    // 等待跳转或结果
     await page.waitForTimeout(2000);
     const url = page.url();
     results.textUpload = { url };
-    // 提取取件码
     const codeMatch = url.match(/\/r\/(\d{4})/) || (await page.locator('.code-value').textContent().catch(() => '')).match(/(\d{4})/);
     if (codeMatch) textCode = codeMatch[1];
     results.textUpload.code = textCode;
@@ -111,7 +98,6 @@ async function test() {
     console.log(`  ❌ 错误: ${e.message}`);
   }
 
-  // ===== 3. 文本取件查看 =====
   console.log('\n=== 测试 3: 文本取件查看 ===');
   try {
     if (textCode) {
@@ -131,12 +117,10 @@ async function test() {
     console.log(`  ❌ 错误: ${e.message}`);
   }
 
-  // ===== 4. 文件上传 =====
   console.log('\n=== 测试 4: 文件上传 ===');
   let fileCode = null;
   try {
     await gotoWithRetry(page, BASE_URL + '/', { waitUntil: 'networkidle' });
-    // 创建测试文件内容
     const testFileContent = '这是一个无头浏览器测试文件，用于验证文件上传功能。' + Date.now();
     await page.setInputFiles('#fileInput', {
       name: 'test_headless.txt',
@@ -144,7 +128,6 @@ async function test() {
       buffer: Buffer.from(testFileContent, 'utf-8'),
     });
     await page.click('#submitBtn');
-    // 等待上传完成（可能有跳转）
     await page.waitForTimeout(5000);
     const url = page.url();
     results.fileUpload = { url };
@@ -159,7 +142,6 @@ async function test() {
     console.log(`  ❌ 错误: ${e.message}`);
   }
 
-  // ===== 5. 文件下载 =====
   console.log('\n=== 测试 5: 文件下载 ===');
   try {
     if (fileCode) {
@@ -168,7 +150,6 @@ async function test() {
       const downloadBtn = await page.locator('a:has-text("下载文件")').count();
       results.fileRetrieve.hasDownloadBtn = downloadBtn > 0;
       console.log(`  状态: ${resp.status()}, 下载按钮: ${results.fileRetrieve.hasDownloadBtn}`);
-      // 点击下载按钮
       if (downloadBtn > 0) {
         const [download] = await Promise.all([
           page.waitForEvent('download', { timeout: 10000 }).catch(() => null),
@@ -189,7 +170,6 @@ async function test() {
     console.log(`  ❌ 错误: ${e.message}`);
   }
 
-  // ===== 6. 管理面板访问（未登录应重定向到登录页）=====
   console.log('\n=== 测试 6: 管理面板 ===');
   try {
     const resp = await gotoWithRetry(page, `${BASE_URL}/admin`, { waitUntil: 'networkidle' });
@@ -203,7 +183,6 @@ async function test() {
     console.log(`  ❌ 错误: ${e.message}`);
   }
 
-  // ===== 7. 不存在的取件码 =====
   console.log('\n=== 测试 7: 不存在的取件码 ===');
   try {
     const resp = await gotoWithRetry(page, `${BASE_URL}/r/9999`, { waitUntil: 'networkidle' });
@@ -216,7 +195,6 @@ async function test() {
     console.log(`  ❌ 错误: ${e.message}`);
   }
 
-  // ===== 汇总 =====
   console.log('\n\n========================================');
   console.log('测试结果汇总');
   console.log('========================================');

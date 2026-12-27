@@ -1,8 +1,3 @@
-/**
- * 过期策略：把 query / form / JSON 三种来源的过期参数统一解析为
- * 到期时间与下载次数上限。字段别名（expire_value/expire_days）只在此处处理。
- */
-
 import type { ExpireInput, RuntimeConfig } from './types';
 import { toInt } from './utils';
 
@@ -18,7 +13,6 @@ const pick = (src: Record<string, unknown>, ...names: string[]): string | number
   return undefined;
 };
 
-/** 从任意请求载荷提取过期参数（自动兼容新旧字段名） */
 export function readExpireInput(src: Record<string, unknown>): ExpireInput {
   return {
     expireValue: pick(src, 'expire_value', 'expireValue'),
@@ -31,7 +25,6 @@ export function readExpireInput(src: Record<string, unknown>): ExpireInput {
   };
 }
 
-/** 样式 → 到期时间与次数上限（count 用 30 天兜底，避免永不过期记录；时间统一封顶防 Date 溢出） */
 function byStyle(value: number, style: string): { expireAt: string; maxDownloads: number } {
   const now = Date.now();
   const at = (ms: number) => new Date(now + Math.min(Math.max(1, ms), MAX_EXPIRE_MS)).toISOString();
@@ -49,10 +42,6 @@ function byStyle(value: number, style: string): { expireAt: string; maxDownloads
   }
 }
 
-/**
- * 解析过期参数：显式 max_downloads 优先于 expire_style=count 推出的次数；
- * 值缺失/非法时回落配置里的默认天数。
- */
 export function resolveExpire(
   input: ExpireInput,
   config: RuntimeConfig,

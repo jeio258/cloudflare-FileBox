@@ -1,16 +1,9 @@
 import { escapeHtml } from '../utils';
 import { STYLE } from './style';
 
-/** 默认站点描述：页面未传 description 时使用，禁止在取件页泄露用户内容 */
 export const DEFAULT_DESCRIPTION =
   'FileCodeBox 临时文件分享：上传文件或文本，获取 4 位取件码，随时随地安全取件。';
 
-/**
- * 通用 HTML 布局包装器：只负责容器宽度与页脚。
- * 卡片由页面自己包（首页是两张，其余页面一张），所以这里不再套 .card。
- * wide=true 时容器放宽到 720px（取件/分享/管理面板双栏布局用）。
- * wallpaper 非空时以内联样式覆盖背景图（后台可配），空串走样式表默认随机图。
- */
 export function layout(
   title: string,
   content: string,
@@ -44,13 +37,11 @@ export function layout(
     ${footer}
   </div>
   <script>
-  // 首屏完成后（空闲）再加载外部随机图背景：它不参与 FCP/Load 关键路径
   (function () {
     function paint() { document.body.classList.add('bg-ready'); }
     if ('requestIdleCallback' in window) requestIdleCallback(paint, { timeout: 2000 });
     else setTimeout(paint, 600);
   })();
-  // 统一复制反馈：取件码卡（.click-hint）与普通按钮/文本两类目标
   function codeCopy(el, t) {
     navigator.clipboard.writeText(t).then(function () {
       var hint = el.querySelector('.click-hint');

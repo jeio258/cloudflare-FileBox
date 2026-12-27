@@ -1,10 +1,5 @@
-/**
- * 请求体读取：统一 Content-Length 解析与带上限的流式读取，
- * 避免 JSON/表单/缩略图/分片各自无界 arrayBuffer 或各写一份逐块限长。
- */
 import { HttpError } from './utils';
 
-/** Content-Length 为合法非负整数时返回数值，缺失/非法返回 null（交由流式限长兜底） */
 export function contentLengthOf(headers: Headers): number | null {
   const raw = headers.get('content-length');
   if (raw === null || !/^\d+$/.test(raw)) return null;
@@ -12,13 +7,11 @@ export function contentLengthOf(headers: Headers): number | null {
   return Number.isSafeInteger(n) ? n : null;
 }
 
-/** 已知声明超限时直接拒绝，不再消费请求体 */
 function assertDeclaredLength(headers: Headers, maxBytes: number, message: () => string): void {
   const declared = contentLengthOf(headers);
   if (declared !== null && declared > maxBytes) throw new HttpError(413, message());
 }
 
-/** 逐块读取请求体并严密限长；未知或超长的 Content-Length 都不会绕过上限 */
 export async function readRequestBytes(
   request: Request,
   maxBytes: number,

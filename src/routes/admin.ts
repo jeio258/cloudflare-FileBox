@@ -1,8 +1,3 @@
-/**
- * 管理后台与自检路由：面板、设置、登录/登出、删除、清理、/api/init、/api/status。
- * 表单类操作一律 303 PRG 回面板，JSON 类走 respond 的 json 出口。
- */
-
 import type { Hono } from 'hono';
 import type { Env } from '../types';
 import { getConfig, updateConfig } from '../config';
@@ -64,10 +59,8 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
     if (maxSize !== undefined && Number.isFinite(maxSize)) patch.maxFileSize = maxSize;
     if (maxTotal !== undefined && Number.isFinite(maxTotal)) patch.maxTotalStorage = maxTotal;
     if (days > 0) patch.defaultExpireDays = days;
-    // 壁纸是可清空的字符串：始终提交，空串表示恢复默认随机图
     patch.wallpaperUrl = typeof body['wallpaperUrl'] === 'string' ? body['wallpaperUrl'] : '';
     await updateConfig(c.env, patch);
-    // 首页被边缘缓存 30s，壁纸变动后立刻清掉，避免保存后仍看到旧背景
     await purgeEdge(c, ['/']).catch(() => {});
     return c.redirect('/admin/settings?saved=1', 303);
   });
@@ -80,7 +73,6 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
     return c.html(adminLoginPage(result.error), result.status);
   });
 
-  // 页面链接用 GET，API 客户端可用 POST
   app.on(['GET', 'POST'], '/admin/logout', async (c) => {
     await logout(c, c.env);
     return c.redirect('/', 303);
@@ -97,7 +89,6 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
     return c.redirect('/admin', 303);
   });
 
-  // 手动清理过期文件（与 Cron 的过期处理同一条路径）
   app.post('/admin/cleanup', async (c) => {
     if (!(await isAdminAuthed(c, c.env))) return c.redirect('/admin', 303);
     await purgeExpiredFiles(c.env);
@@ -119,7 +110,6 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
       const config = await getConfig(c.env);
       return c.json({
         ok: true,
-        // Secret 与 D1 均无密码时为 false，便于部署后立即发现
         adminPasswordConfigured: await isAdminPasswordConfigured(c.env),
         maxFileSize: config.maxSize,
         defaultExpireDays: config.defaultExpireDays,

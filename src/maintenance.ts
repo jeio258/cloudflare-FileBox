@@ -1,8 +1,3 @@
-/**
- * 定时维护：Cron 唯一入口，编排建表/过期/孤儿/限流/分片任务/无主码清理。
- * 单项失败不阻断其它项，全部结果汇总成一份日志。
- */
-
 import type { Env } from './types';
 import {
   SCHEMA_VERSION,
@@ -40,7 +35,6 @@ const step = async <T>(errors: string[], name: string, fn: () => Promise<T>, fal
 export async function runMaintenance(env: Env): Promise<MaintenanceReport> {
   const errors: string[] = [];
 
-  // 建表失败时后续步骤都会失败，直接抛出让 Cron 记录；版本已就绪时跳过整轮 DDL
   if ((await getSchemaVersion(env.DB)) !== SCHEMA_VERSION) await initDB(env.DB);
 
   const expiredFiles = await step(errors, 'expired', () => purgeExpiredFiles(env), 0);

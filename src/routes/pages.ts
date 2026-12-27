@@ -1,8 +1,3 @@
-/**
- * 页面路由：首页、取件落地页、文件/文本取件页。
- * 页面内容随配置变化，首页短缓存，其余 no-store（避免私密内容被边缘缓存）。
- */
-
 import type { Hono } from 'hono';
 import type { Env } from '../types';
 import { getConfig } from '../config';
@@ -14,7 +9,6 @@ import { CHUNK_THRESHOLD, fileKey, getClientIp, isValidCode } from '../utils';
 import { baseUrlOf, deferTask, noStore, pathParam } from '../respond';
 import { cached } from '../cache';
 
-/** 首页渲染（纯函数式返回 Response，供边缘缓存后台刷新安全复用）：分片阈值取 min(配置上限, 平台单请求上限) */
 async function renderHome(env: Env): Promise<Response> {
   const config = await getConfig(env);
   return new Response(
@@ -31,8 +25,6 @@ async function renderHome(env: Env): Promise<Response> {
 export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
 
   app.get('/', (c) =>
-    // 首页只依赖配置（上限/天数/Turnstile）：用 Cache API 落到边缘，
-    // 避免每次请求都跑一遍 Worker + 查 D1（实测这部分占 TTFB ~370ms）。
     cached(c, 30, () => renderHome(c.env), { swr: 300, ignoreQuery: true }),
   );
 
@@ -47,7 +39,6 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     noStore(c);
     const code = pathParam(c, 'code');
     const ip = getClientIp(c.req.raw.headers);
-    // 文本正文 key 只依赖 code：与 D1 查询并行预取，非文本/未命中立即取消，命中文本则首屏直接内联
     const objPromise: Promise<R2ObjectBody | null> =
       isValidCode(code) ? c.env.FILE_STORE.get(fileKey(code)) : Promise.resolve(null);
     objPromise.catch(() => {});

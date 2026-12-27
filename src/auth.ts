@@ -1,10 +1,3 @@
-/**
- * 管理员认证。
- *
- * 密码来源（优先级）：env.ADMIN_PASSWORD（Secret）→ D1 admin_password_hash（部署不丢）→ 均无则拒绝登录。
- * 会话 token 存 fc_state，与配置分离；登出/改密都会清空 token 使旧会话立即失效。
- */
-
 import type { Context } from 'hono';
 import { deleteCookie, setCookie } from 'hono/cookie';
 import type { Env, RuntimeConfig } from './types';
@@ -29,7 +22,6 @@ export type LoginResult =
   | { success: true; token: string }
   | { success: false; error: string; status: 401 | 429 };
 
-/** 管理会话状态：token + 过期时间统一存 fc_state.admin_token（JSON） */
 interface AdminTokenState {
   token: string;
   expiresAt: number;
@@ -51,13 +43,8 @@ function decodeAdminToken(raw: string): AdminTokenState | null {
   }
 }
 
-/** 按密码值缓存哈希，避免每次登录重复 PBKDF2，同时避免密码轮换后命中旧值 */
 let cachedSecretHash: { password: string; hash: string } | null = null;
 
-/**
- * 解析当前全部有效密码哈希：env Secret 与 D1 哈希任一匹配即可登录。
- * 这样后台/API 改密后 D1 新密码立即生效，同时 Secret 仍可用于恢复（D1 异常也不致 500）。
- */
 async function resolvePasswordHashes(env: Env): Promise<string[]> {
   const hashes: string[] = [];
   if (env.ADMIN_PASSWORD) {
@@ -77,12 +64,10 @@ async function verifyPassword(input: string, hashes: string[]): Promise<boolean>
   return hashes.some((expected) => timingSafeCompare(hash, expected));
 }
 
-/** 是否已具备可登录的密码（供 /api/status 自检与部署排障） */
 export async function isAdminPasswordConfigured(env: Env): Promise<boolean> {
   return (await resolvePasswordHashes(env).catch(() => [])).length > 0;
 }
 
-/** 收集请求中的管理员 token 候选：Cookie 中所有非空值 + Authorization（Bearer 或裸 token） */
 function adminTokenCandidates(request: Request): string[] {
   const candidates: string[] = [];
   const cookie = request.headers.get('cookie') ?? '';
@@ -107,7 +92,6 @@ function adminTokenCandidates(request: Request): string[] {
   return candidates;
 }
 
-/** 仅凭 Request 判断管理员会话（数据面与 Hono 路由共用，行为一致） */
 export async function isAdminAuthedRequest(env: Env, request: Request): Promise<boolean> {
   const candidates = adminTokenCandidates(request);
   if (!candidates.length) return false;
@@ -120,7 +104,6 @@ export async function isAdminAuthedRequest(env: Env, request: Request): Promise<
   }
 }
 
-/** Cookie 或 Bearer token 是否有效 */
 export async function isAdminAuthed(c: Ctx, env: Env): Promise<boolean> {
   return isAdminAuthedRequest(env, c.req.raw);
 }
@@ -143,7 +126,6 @@ export async function login(c: Ctx, env: Env, inputPassword: string): Promise<Lo
   setCookie(c, ADMIN_TOKEN_KEY, token, {
     httpOnly: true,
     secure: true,
-    // Lax：POST 登录跳转与移动端内嵌浏览器/旧 WebView 兼容，同时阻止跨站 POST
     sameSite: 'Lax',
     maxAge: ADMIN_TOKEN_MAX_AGE,
     path: '/',
@@ -153,14 +135,9 @@ export async function login(c: Ctx, env: Env, inputPassword: string): Promise<Lo
 
 export async function logout(c: Ctx, env: Env): Promise<void> {
   deleteCookie(c, ADMIN_TOKEN_KEY, { path: '/' });
-  // 清 DB token，防已泄露 token 继续可用
   await setState(env.DB, ADMIN_TOKEN_KEY, '').catch(() => {});
 }
 
-/**
- * 修改密码：写入 D1 哈希（部署不丢）并轮换会话。
- * 已存在密码时校验当前密码；完全无密码时要求已是管理员（Secret 或已有会话）。
- */
 export async function changePassword(
   c: Ctx,
   env: Env,
@@ -185,7 +162,6 @@ export async function changePassword(
   deleteCookie(c, ADMIN_TOKEN_KEY, { path: '/' });
 }
 
-/** 游客上传关闭时（open_upload=0）要求管理员身份 */
 export async function assertUploadAllowed(env: Env, config: RuntimeConfig, request: Request): Promise<void> {
   if (config.openUpload) return;
   if (await isAdminAuthedRequest(env, request)) return;

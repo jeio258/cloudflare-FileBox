@@ -1,11 +1,3 @@
-/**
- * FileCodeBox 兼容 API（v2.1.0），挂载在 /api。
- * 成功响应 `{ code: 200, msg, detail }`，失败响应 `{ code: status, msg }`；
- * 本文件只做路由与格式转换，业务逻辑全部来自领域模块。
- * 所有路径统一兼容带/不带尾斜杠；GET 下载与共享语义一致，HEAD 不计数。
- * 文档: https://fcb-docs.aiuo.net/api/
- */
-
 import { Hono } from 'hono';
 import type { Env } from '../types';
 import { configToApi, getConfig, updateConfig } from '../config';
@@ -29,7 +21,6 @@ type CompatMethod = 'get' | 'post' | 'delete' | 'patch';
 const api = new Hono<{ Bindings: Env }>();
 const adminApi = new Hono<{ Bindings: Env }>();
 
-/** 兼容带/不带尾斜杠；GET 可按需挂 HEAD（handler 内自行判断 isHead，避免 HEAD 误计数） */
 function register(
   target: Hono<{ Bindings: Env }>,
   method: CompatMethod,
@@ -52,8 +43,6 @@ function register(
   }
 }
 
-// ===================== 认证（公开） =====================
-
 register(api, 'post', '/admin/login', compat(async (c) => {
   const body = await c.req.json<{ password?: string }>().catch(() => null);
   const password = body?.password ?? '';
@@ -64,8 +53,6 @@ register(api, 'post', '/admin/login', compat(async (c) => {
   return compatOk(c, { token: result.token, token_type: 'Bearer' });
 }));
 
-// ===================== 分享 =====================
-
 register(api, 'post', '/share/text', compat(async (c) => compatOk(c, { code: (await uploadText(c.env, c.req.raw)).code })));
 
 register(api, 'post', '/share/file', compat(async (c) => {
@@ -73,7 +60,6 @@ register(api, 'post', '/share/file', compat(async (c) => {
   return compatOk(c, { code: result.code, name: result.filename });
 }));
 
-/** GET 计入查看次数，POST 仅查询；GET 返回文本正文但受计数与上限约束 */
 async function selectHandler(c: Ctx, count: boolean): Promise<Response> {
   const lookup = await resolveShare(c.env, codeOf(c), {
     count,
@@ -92,7 +78,6 @@ async function selectHandler(c: Ctx, count: boolean): Promise<Response> {
     code: file.code,
     name: displayFilename(file),
     size: file.size,
-    // POST 只查状态，绝不顺带读出正文（否则 max_downloads 被绕过）
     text,
   });
 }
@@ -118,8 +103,6 @@ register(api, 'get', '/share/download', compat(async (c) => {
   if (lookup.status === 'maxExceeded') return compatFail(c, 403, MESSAGES.maxExceeded);
   return buildDownloadResponse(lookup.file, lookup.obj, isHead, lookup.range);
 }), { head: true });
-
-// ===================== 管理（受保护） =====================
 
 adminApi.use('*', async (c, next) => {
   if (!(await isAdminAuthed(c, c.env))) return compatFail(c, 401, MESSAGES.unauthorized);

@@ -1,4 +1,3 @@
-/** 内容哈希（FNV-1a）：静态内容改内容自动换 URL，配合 immutable 缓存 */
 export function contentHash(text: string): string {
   let h = 2166136261;
   for (let i = 0; i < text.length; i++) {

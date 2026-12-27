@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-/**
- * 部署后冒烟：直接打真实域名，覆盖"页面 / 状态 / 普通上传下载 / 文本 / 分片 / 未授权"。
- * 用法：node scripts/smoke.mjs https://your-domain
- * 退出码非 0 表示有失败项（可用于 CI / 部署后门禁）。
- */
 const base = (process.argv[2] || process.env.BASE_URL || '').replace(/\/$/, '');
 if (!base) {
   console.error('用法: node scripts/smoke.mjs https://your-domain');
@@ -42,7 +37,6 @@ const RETRYABLE_NETWORK_CODES = new Set([
 ]);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// 仅对瞬态网络故障/网关错误重试；业务 4xx 与最终错误保持原始 fetch 语义。
 const isTransientFetchError = (err) => {
   const seen = new Set();
   const walk = (e) => {
@@ -60,8 +54,6 @@ const isTransientFetchError = (err) => {
 
 const reqWithRetry = async (path, init = {}) => {
   const method = String(init.method || 'GET').toUpperCase();
-  // POST/PUT 等非幂等请求最多 2 次尝试，避免瞬态通知造成重复测试文件/分片；
-  // 测试文件均设 5 分钟短有效期，可接受极小概率重复。
   const maxAttempts = method === 'GET' || method === 'HEAD' ? 3 : 2;
   for (let attempt = 1; ; attempt++) {
     try {

@@ -1,12 +1,9 @@
-/** 中性 zinc 设计系统 — 对齐上游 FileCodeBoxFronted（2024 主题）main.css */
 export const STYLE = `
 :root {
-  /* ---- typography ---- */
   --font-display: "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, system-ui, sans-serif;
   --font-body:    "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, system-ui, sans-serif;
   --font-mono:    "SF Mono", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
 
-  /* ---- colors: light (zinc) ---- */
   --color-paper:        rgb(245 245 247);
   --color-paper-2:      rgb(255 255 255);
   --color-paper-3:      rgb(244 244 245);
@@ -23,18 +20,15 @@ export const STYLE = `
   --focus-ring:         rgb(24 24 27 / 0.20);
   --color-danger:       rgb(220 38 38);
 
-  /* ---- glass + elevation ---- */
   --surface-glass:  rgb(255 255 255 / 0.78);
   --border-glass:   rgb(255 255 255 / 0.70);
   --shadow-panel:   0 24px 70px -28px rgb(24 24 27 / 0.18);
   --hairline:       linear-gradient(90deg, transparent, rgb(255 255 255 / 0.85), transparent);
 
-  /* ---- shape ---- */
   --radius: 8px;
   --radius-control: 12px;
   --radius-card: 2rem;
 
-  /* ---- motion ---- */
   --ease-out:  cubic-bezier(0.16, 1, 0.3, 1);
   --dur-micro: 120ms;
   --dur-short: 220ms;
@@ -43,7 +37,6 @@ export const STYLE = `
   color-scheme: light;
 }
 
-/* ---- dark mode（跟随系统，无手动开关） ---- */
 @media (prefers-color-scheme: dark) {
   :root {
     --color-paper:        rgb(16 16 18);
@@ -72,9 +65,7 @@ export const STYLE = `
 }
 
 *, *::before, *::after { margin:0; padding:0; box-sizing:border-box; }
-/* 作者样式里的 display（例如 .file-icon 的 inline-flex）会盖掉 UA 的 [hidden] 规则 */
 [hidden] { display: none !important; }
-/* 仅屏幕阅读器可见：保留可聚焦与可访问名称，视觉上不占位 */
 .sr-only {
   position: absolute;
   width: 1px;
@@ -99,8 +90,6 @@ body {
 
 ::selection { background: var(--color-accent-soft); }
 
-/* 背景就绪后才绘制：外部随机图不再参与首屏关键路径
-   随机图背景每次加载由 t.alcy.cc 返回一张图，CSP img-src 已放行该域 */
 body.bg-ready {
   background-image: url("https://t.alcy.cc/ycy");
   background-size: cover;
@@ -145,7 +134,6 @@ body.bg-ready {
   to   { opacity: 1; transform: translateY(0); }
 }
 
-/* ---- header ---- */
 .header {
   display: flex;
   align-items: flex-start;
@@ -187,7 +175,6 @@ body.bg-ready {
   color: var(--color-ink);
 }
 
-/* ---- buttons ---- */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -245,7 +232,6 @@ body.bg-ready {
 }
 .btn-danger:hover { background: var(--color-accent-soft); }
 
-/* ---- inputs ---- */
 .input {
   width: 100%;
   padding: 10px 14px;
@@ -285,7 +271,6 @@ select.input { appearance: none; padding-right: 32px; cursor: pointer; }
 
 .hint { font-size: 12px; color: var(--color-muted); font-weight: 400; }
 
-/* ---- tabs ---- */
 .tabs {
   display: flex;
   gap: 0;
@@ -312,7 +297,6 @@ select.input { appearance: none; padding-right: 32px; cursor: pointer; }
 .tab-panel { display: none; }
 .tab-panel.active { display: block; }
 
-/* ---- upload progress ---- */
 .upload-progress {
   height: 4px;
   background: var(--color-rule);
@@ -343,7 +327,6 @@ select.input { appearance: none; padding-right: 32px; cursor: pointer; }
   margin-top: 6px;
 }
 
-/* ---- file icon ---- */
 .file-icon {
   width: 56px;
   height: 56px;
@@ -357,7 +340,6 @@ select.input { appearance: none; padding-right: 32px; cursor: pointer; }
   align-self: center;
 }
 
-/* ---- file list（后台） ---- */
 .file-list-item {
   display: flex;
   align-items: center;
@@ -407,7 +389,6 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 }
 .empty-hint { text-align: center; color: var(--color-ink-2); padding: 20px; font-size: 13px; }
 
-/* ---- 后台筛选 / 分页 ---- */
 .admin-filters { margin-bottom: 16px; }
 .filter-panel { margin-bottom: 10px; }
 .filter-panel .extra-body { padding: 12px 14px 14px; }
@@ -432,7 +413,6 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 .pagination a { color: var(--color-ink); text-decoration: none; margin: 0 6px; }
 .pagination a:hover { text-decoration: underline; }
 
-/* ---- footer ---- */
 .footer {
   text-align: center;
   margin-top: 24px;
@@ -451,7 +431,6 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
   margin-left: 8px;
 }
 
-/* ---- share 双栏布局 ---- */
 .share-grid {
   display: flex;
   gap: 32px;
@@ -484,7 +463,6 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
   margin-bottom: 14px;
 }
 
-/* 内容框：文本在上、操作按钮在下 */
 .command-box {
   background: var(--color-paper-2);
   border: 1px solid var(--color-rule);
@@ -527,7 +505,6 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 .btn-copy-cmd:hover { background: var(--color-paper-3); }
 .btn-copy-cmd:active { transform: scale(0.96); }
 
-/* 元信息：size · 下载次数 · 过期时间 */
 .meta-row {
   font-size: 12px;
   color: var(--color-ink-2);
@@ -540,7 +517,6 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 .meta-row span::after { content: "·"; margin-left: 12px; color: var(--color-rule-strong); }
 .meta-row span:last-child::after { display: none; }
 
-/* 取件码卡：点击复制 */
 .code-card {
   width: 100%;
   cursor: pointer;
@@ -585,7 +561,6 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
   font-size: 13px;
 }
 
-/* ---- 拖拽上传区 ---- */
 .dz {
   position: relative;
   display: flex;
@@ -616,7 +591,6 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 .dz-title { font-size: 14px; font-weight: 600; color: var(--color-ink); }
 .dz-hint { font-size: 12px; color: var(--color-ink-2); }
 
-/* ---- 已选文件 ---- */
 .file-chips { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .file-chips:empty { display: none; }
 .file-chip {
@@ -641,13 +615,10 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 .file-chip .chip-remove:hover { background: var(--color-paper-3); color: var(--color-ink); }
 .file-chip.chip-over { border-color: var(--color-danger); }
 .file-chip.chip-over .chip-size { color: var(--color-danger); }
-/* 行内提示条：替代 alert，不阻断操作也能看清被拦下的原因 */
 .upload-notice { font-size: 13px; line-height: 1.6; color: var(--color-danger); margin-top: 8px; }
 
-/* ---- 字段行 / 有效期控件 ---- */
 .field-row { display: flex; gap: 12px; }
 .field-row > .input-group { flex: 1; min-width: 0; }
-/* 有效期是「数值 + 单位 + 步进」复合控件，给它更多宽度，否则数值格被挤到只剩几像素 */
 .field-row > .input-group:has(.expire-control) { flex: 1.6; }
 .expire-control { position: relative; display: flex; }
 .expire-control .expire-value {
@@ -678,7 +649,6 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 .expire-control[data-style="forever"] .stepper { opacity: 0.4; pointer-events: none; }
 .expire-control[data-style="count"] .expire-unit { color: var(--color-ink); }
 
-/* ---- 额外发件设置（默认折叠） ---- */
 .extra {
   border: 1px solid var(--color-rule);
   border-radius: var(--radius-control);
@@ -715,10 +685,8 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 .extra[open] > summary::after { transform: rotate(-135deg); }
 .extra-body { padding: 14px 14px 0; }
 
-/* ---- 取件：四格分离输入 ---- */
 .pickup-form { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .code-boxes { display: flex; gap: 10px; flex: 1; min-width: 0; }
-/* 发件表单里的自定义取件码：跟在 label 下方，四格整体居中（仅自定义码两组，取件码不受影响） */
 .input-group .code-boxes { flex: 0 1 auto; margin-top: 4px; }
 #fileCodeBoxes, #textCodeBoxes { width: 100%; justify-content: center; }
 .code-box {
@@ -729,8 +697,6 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
   font-variant-numeric: tabular-nums;
   color: var(--color-ink);
   background: var(--color-paper-2);
-  /* 1px + rule(#e4e4e7) 压在浅灰页面上几乎不可见；Chrome 会把非整数边框向下取整，
-     所以要更粗只能取 2px */
   border: 2px solid var(--color-rule-strong);
   border-radius: var(--radius-control);
   outline: none;
@@ -740,10 +706,8 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 .code-box:hover { border-color: var(--color-ink-2); }
 .code-box:focus { border-color: var(--color-ink); box-shadow: 0 0 0 3px var(--focus-ring); }
 .code-box.filled { border-color: var(--color-ink-2); }
-/* 四位填完、跳转前的一次性反馈：只加深描边与外环，不改填充色 */
 .code-boxes.is-complete .code-box { border-color: var(--color-ink); box-shadow: 0 0 0 3px var(--focus-ring); }
 
-/* ---- 取件页：空码提示与竖排表单 ---- */
 .code-empty-tip {
   text-align: center;
   font-size: 17px;
@@ -755,7 +719,6 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 .pickup-form--stack { flex-direction: column; align-items: center; gap: 18px; }
 .pickup-form--stack .code-boxes { flex: 0 1 auto; width: 100%; justify-content: center; }
 
-/* ---- 悬浮提示（圆圈问号，纯 CSS） ---- */
 .tip {
   position: relative;
   display: inline-flex; align-items: center; justify-content: center;
@@ -785,7 +748,6 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
   letter-spacing: 0;
   padding: 6px 10px;
   border-radius: 8px;
-  /* 包含块只有 15px 宽，不给 max-content 的话收缩宽度会塌成一行一个汉字 */
   width: max-content;
   max-width: min(210px, 72vw);
   white-space: normal;
@@ -808,13 +770,11 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
   transform: translateX(-50%) translateY(0);
 }
 
-/* ---- responsive ---- */
 @media (min-width: 640px) {
   :root { --radius-card: 2.5rem; }
 }
 
 @media (max-width: 560px) {
-  /* 头部：标题与导航同一行，副标题独占下一行，避免挤压换行错位 */
   .header {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -828,13 +788,11 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
   .header p { grid-column: 1 / -1; grid-row: 2; font-size: 12px; margin-top: 0; }
   .header-actions a { font-size: 12.5px; padding: 6px 8px; }
 
-  /* 筛选：单列等宽，按钮整行堆叠 */
   .filter-bar { grid-template-columns: minmax(0, 1fr); }
   .filter-actions { flex-direction: column; align-items: stretch; }
   .filter-actions .btn { width: 100%; }
   .filter-actions .cleanup-btn { margin-left: 0; }
 
-  /* 文件行：首行「标签 + 名称 + 删除」，次行元信息固定列宽对齐 */
   .file-list-item { flex-wrap: wrap; row-gap: 8px; }
   .file-list-item .fname { flex: 1 1 100px; }
   .row-del { order: 3; margin-left: auto; }
@@ -857,7 +815,6 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 }
 
 @media (max-width: 719px) {
-  /* 移动端避免 fixed 背景触发整页重绘/滚动卡顿 */
   body.bg-ready { background-attachment: scroll; }
   .share-grid { flex-direction: column; gap: 20px; }
   .command-box { flex-grow: 0; }
@@ -875,7 +832,6 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
   }
 }
 
-/* ---- 缩略图 / 批量结果 / 设置页 ---- */
 .thumb { display:block; max-width:100%; max-height:320px; margin:0 auto 12px; border-radius:12px; border:1px solid var(--color-rule); }
 .batch-link { display:block; padding:8px 12px; margin-top:6px; border-radius:8px; background:var(--color-paper-3); color:var(--color-ink); text-decoration:none; font-size:13px; font-family:var(--font-mono); }
 .batch-link:hover { background:var(--color-accent-soft); }

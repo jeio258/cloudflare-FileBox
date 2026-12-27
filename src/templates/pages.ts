@@ -18,18 +18,12 @@ import { HOME_JS_MIN } from './home-script.min';
 import { contentHash } from './hash';
 import { TRANSFER_JS } from './transfer';
 
-/** layout 不再包卡片，页面自行决定卡片数量（首页两张，其余一张） */
 const card = (inner: string) => `<div class="card">${inner}</div>`;
 
-/** 首页脚本内容哈希：模块加载时算一次，避免每次渲染重算大字符串 */
 const HOME_JS_HASH = contentHash(HOME_JS_MIN);
 
-/** 内联脚本里的字符串字面量：转义 `<` 防止内容提前闭合 script 标签 */
 const inlineJson = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c');
 
-// ===================== 片段 =====================
-
-/** 页头三件套。发件带 ?send=1 让首页把焦点放到发件区，取件就是回主页 */
 function pageNav(): string {
   return `<a href="/?send=1">发件</a>
         <a href="/">取件</a>
@@ -45,16 +39,13 @@ function pageHeader(title: string, subtitle?: string, actions = pageNav()): stri
     </div>`;
 }
 
-/** 悬浮提示：纯 CSS + tabindex，无需 JS，也不受 CSP 影响 */
 function tip(text: string): string {
   return `<span class="tip" tabindex="0" role="note" aria-label="${escapeHtml(text)}">?<span class="tip-bubble" role="tooltip">${escapeHtml(text)}</span></span>`;
 }
 
-/** 有效期选择器：后端 resolveExpire 支持 day/hour/minute/count/forever */
 function expireControl(o: {
   valueId: string;
   styleId: string;
-  /** 文本表单走原生 POST，需要 name；文件表单由 JS 读值，留空 */
   names?: { value: string; style: string };
   days: number;
 }): string {
@@ -77,16 +68,11 @@ function expireControl(o: {
             </div>`;
 }
 
-/**
- * 四格分离输入。真实表单字段是末尾那个隐藏 input（name 可选），
- * 四格只负责输入体验，值由 codeGroupsScript() 同步进去。
- */
 function codeBoxes(o: {
   groupId: string;
   hiddenId: string;
   name?: string;
   autofocus?: boolean;
-  /** 填满四位后自动提交所在表单（只给取件组用，发件表单不能自动提交） */
   autosubmit?: boolean;
   ariaPrefix?: string;
 }): string {
@@ -107,27 +93,15 @@ ${boxes}
       <input type="hidden"${nameAttr} id="${o.hiddenId}">`;
 }
 
-/**
- * 四格取件码通用逻辑：自动前进、退格回退、方向键、覆盖输入、粘贴分发，
- * 并把合并值同步进各自的隐藏字段（页面里可能有多组：取件 / 文件 / 文本）。
- */
-/** 四格码脚本内联包装（取件页用；首页随 HOME_JS 走外部文件） */
 function codeGroupsScript(): string {
   return `<script>${CODE_GROUPS_SCRIPT}</script>`;
 }
 
-
-// ===================== 首页 =====================
-
 interface HomeOptions {
-  /** 超过它就转分片上传（min(配置上限, 平台单请求上限)） */
   chunkThreshold: number;
-  /** 当前生效的单文件上限，前端据此拦截超限文件 */
   maxFileSize: number;
   defaultExpireDays: number;
-  /** 开启人机校验时渲染 widget 的站点键；空串表示关闭 */
   turnstileSiteKey?: string;
-  /** 后台配置的自定义壁纸；空串走默认随机图 */
   wallpaperUrl?: string;
 }
 
@@ -135,7 +109,6 @@ export function homePage(opts: HomeOptions): string {
   const days = opts.defaultExpireDays > 0 ? opts.defaultExpireDays : DEFAULT_EXPIRE_DAYS;
   const maxBytes = opts.maxFileSize > 0 ? opts.maxFileSize : opts.chunkThreshold;
 
-  // ① 标题 + 管理入口 + 取件
   const pickupCard = `
     ${pageHeader('FileCodeBox', '像取快递一样取文件', '<a href="/admin">管理</a>')}
     <form action="/r" method="get" class="pickup-form" onsubmit="return submitPickup(event)">
@@ -143,7 +116,6 @@ ${codeBoxes({ groupId: 'pickupBoxes', hiddenId: 'pickupCode', name: 'code', auto
       <button type="submit" class="btn btn-warm btn-auto">取件</button>
     </form>`;
 
-  // ② 发件
   const sendCard = `
     <div class="tabs">
       <button class="tab active" data-tab="file" onclick="switchTab('file')">文件</button>
@@ -240,12 +212,6 @@ ${codeBoxes({ groupId: 'textCodeBoxes', hiddenId: 'textCode', name: 'code', aria
   );
 }
 
-// ===================== 取件页 =====================
-
-/**
- * 取件页：查无此码 / 码为空时的落地页。
- * 不回填失败的码 —— 四格留空并提示重新输入，语义与提示文案一致。
- */
 export function retrievePage(code?: string, wallpaperUrl = ''): string {
   const content = `
     ${pageHeader('取件', '输入取件码下载文件')}
@@ -258,9 +224,6 @@ ${codeBoxes({ groupId: 'pickupBoxes', hiddenId: 'pickupCode', name: 'code', auto
   return layout('取件', card(content), false, wallpaperUrl, '输入 4 位取件码，下载 FileCodeBox 中分享的文件或文本。');
 }
 
-// ===================== 文件 / 文本取件页 =====================
-
-/** 元信息行：大小 / 下载次数 / 过期时间 */
 function fileMeta(file: FileRecord): string {
   const expireTime = new Date(file.expireAt).getTime();
   const expireStr =
@@ -286,7 +249,6 @@ function fileIconSvg(): string {
           </div>`;
 }
 
-/** 分享右栏：取件码卡 + 二维码 */
 function shareRightPanel(code: string, shareUrl: string): string {
   return `
     <div class="share-right">
@@ -319,7 +281,6 @@ export function filePage(
 ): string {
   const shareUrl = `${baseUrl}/r/${file.code}`;
 
-  // 文本分享：正文由服务端一次请求内读取并内联（含计数与上限处理），不再由客户端二次拉取
   if (file.isText) {
     const error = textView?.error;
     const content =
@@ -375,8 +336,6 @@ export function filePage(
           var MIN = ${DOWNLOAD_PARALLEL_MIN};
           var MAX = ${DOWNLOAD_PARALLEL_MAX};
           var CHUNK = ${DOWNLOAD_PARALLEL_CHUNK};
-          // 中等体积且不限下载次数才启用并行分段：小文件单流已够快，超大文件避免内存压力；
-          // 限次文件走单请求，服务端严格按请求计数，避免 Range 偏移绕过 max_downloads
           if (SIZE <= MIN || SIZE > MAX) return;
           if (${inlineJson(file.maxDownloads)} >= 0) return;
           var net = transferNetwork();
@@ -407,7 +366,6 @@ export function filePage(
           function fallback(note) {
             reset();
             status.textContent = note;
-            // 回退原生下载属于同一次逻辑下载的续传：带 cont=1，仅对不限次数文件跳过重复计数
             window.location.href = btn.getAttribute('href') + '?cont=1';
           }
 
@@ -484,7 +442,6 @@ export function filePage(
               if (fellBack) return;
               fellBack = true;
               ctrl.abort();
-              // 首段已计数后不再自动转原生，避免同一文件被记两次（有次数限制时会直接 403）
               if (counted) {
                 reset();
                 status.textContent = '并行下载中断，请点击重试';
@@ -517,7 +474,6 @@ export function filePage(
             var rest = startGate.then(function () {
               if (failed) return [];
               var list = [];
-              // 首段已占一个并发位：总并发 = 1 + (CONCURRENCY - 1) = CONCURRENCY
               var lanes = Math.max(1, CONCURRENCY - 1);
               for (var w = 0; w < lanes; w++) list.push(runWorker());
               return Promise.all(list);
@@ -542,10 +498,7 @@ export function filePage(
   return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl, '查看并下载 FileCodeBox 分享的文件或文本。');
 }
 
-// ===================== 错误页 / 登录页 =====================
-
 export function errorPage(title: string, message: string, wallpaperUrl = ''): string {
-  // 两处都会回显到 HTML：message 可能来自后端异常文本，必须转义
   const content = `
     <div class="header"><h1>${escapeHtml(title)}</h1></div>
     <p style="text-align:center">${escapeHtml(message)}</p>
@@ -563,8 +516,6 @@ export function adminLoginPage(error?: string, wallpaperUrl = ''): string {
     </form>`;
   return layout('管理员登录', card(content), false, wallpaperUrl, 'FileCodeBox 管理员登录。');
 }
-
-// ===================== 管理面板 =====================
 
 const ADMIN_TITLE = '管理面板';
 
@@ -613,7 +564,6 @@ export function adminPanel(
     })
     .join('');
 
-  // 分页链接保留当前筛选状态
   const pageUrl = (p: number) => {
     const qs = new URLSearchParams({ page: String(p) });
     if (filters.keyword) qs.set('keyword', filters.keyword);
@@ -683,9 +633,6 @@ export function adminPanel(
   return layout(ADMIN_TITLE, card(content), true, wallpaperUrl, 'FileCodeBox 管理面板：查看与管理已上传文件。');
 }
 
-
-// ===================== 系统设置页 =====================
-
 export interface SettingsInput {
   config: {
     maxSize: number;
@@ -700,7 +647,6 @@ export interface SettingsInput {
 }
 
 export function adminSettingsPage(o: SettingsInput, saved = false): string {
-  // 表单输入用 MB 数值（保留两位小数），与展示用的 formatFileSize 职责不同，勿合并
   const mb = (bytes: number) => (bytes > 0 ? String(Math.round((bytes / 1048576) * 100) / 100) : '');
   const content = `
     <div class="header">

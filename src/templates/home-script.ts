@@ -1,7 +1,3 @@
-/**
- * 首页内联脚本（独立成文件后由 /static/home.js 提供，可被浏览器与 CDN 长缓存）。
- * 运行期配置从 window.__fcb 读取，避免把阈值写死进可缓存的静态资源。
- */
 import { TRANSFER_JS } from './transfer';
 import {
   CHUNK_SIZE,
@@ -32,8 +28,6 @@ const HOME_SCRIPT = `
       if (panel) panel.classList.add('active');
     }
 
-    // ---- 文件选择：点击 / 拖拽 / 粘贴 ----
-    // 上限由服务端写进 dropzone 的 data-max-bytes，前端写死数字会在后台改设置后失真
     function maxBytes() {
       var dz = document.getElementById('dropZone');
       var n = dz ? parseInt(dz.getAttribute('data-max-bytes'), 10) : 0;
@@ -51,7 +45,6 @@ const HOME_SCRIPT = `
       return pendingFiles.some(function (f) { return f.size > maxBytes(); });
     }
 
-    // 超限文件允许留在列表里（否则用户不知道被丢了哪个），但标红并在提交时拦下
     function reportOverLimit() {
       if (!overLimit()) { notice(''); return false; }
       notice('文件超过 ' + fmtBytes(maxBytes()) + ' 上限，点击发件不会开始上传');
@@ -114,7 +107,6 @@ const HOME_SCRIPT = `
         if (input.files.length) setFiles(input.files);
         input.value = '';
       });
-      // 关闭浏览器把拖入的图片直接导航走
       ['dragover', 'drop'].forEach(function (ev) {
         window.addEventListener(ev, function (e) { e.preventDefault(); });
       });
@@ -124,7 +116,6 @@ const HOME_SCRIPT = `
       });
     }
 
-    // ---- 有效期选择器 ----
     function bindExpire(valueId, styleId, maxId) {
       var value = document.getElementById(valueId);
       var style = document.getElementById(styleId);
@@ -137,7 +128,6 @@ const HOME_SCRIPT = `
         if (control) control.setAttribute('data-style', m);
         value.disabled = (m === 'forever');
         value.required = (m !== 'forever');
-        // 按次数失效时，最大下载次数由有效期数值决定，避免两个字段互相矛盾
         if (max) {
           if (m === 'count') { max.value = value.value; max.disabled = true; }
           else { max.disabled = false; if (max.value === '') max.value = '-1'; }
@@ -161,7 +151,6 @@ const HOME_SCRIPT = `
       sync();
     }
 
-    // ---- 上传参数（普通上传走 query，分片上传走 init 的 JSON body） ----
     function uploadParams() {
       var style = document.getElementById('fileExpireStyle');
       var value = document.getElementById('fileExpireValue');
@@ -199,7 +188,6 @@ const HOME_SCRIPT = `
       return (window.turnstile && window.turnstile.getResponse && window.turnstile.getResponse()) || '';
     }
 
-    // 统一 XHR 发送 + 幂等重传（小文件单请求与分片 PUT 共用；仅网络错误/5xx/408 重试）
     function xhrSend(o) {
       o = o || {};
       o.maxAttempts = o.maxAttempts || 1;
@@ -233,7 +221,6 @@ const HOME_SCRIPT = `
           };
           xhr.onerror = function () {
             var err = new Error(o.label + '：网络错误');
-            // 非幂等请求（小文件 POST 自动取码）仅在上传体未发完时重试；已全部发出则可能服务端已落库，重试会重复文件
             err.retryable = o.idempotent !== false || !(total && uploaded >= total);
             reject(err);
           };
@@ -279,9 +266,6 @@ const HOME_SCRIPT = `
       });
     }
 
-    // ---- 分片上传（大文件） ----
-    // 超过阈值的文件切开逐片 PUT（分片序号 0 基），服务端把它们流进同一个 R2 multipart
-    // 会话，complete 时合成一个对象 —— 仍然只有一个取件码
     function putPart(s, file, n, onLoaded, maxAttempts) {
       var start = n * s.chunk_size;
       var blob = file.slice(start, Math.min(start + s.chunk_size, file.size));
@@ -302,7 +286,6 @@ const HOME_SCRIPT = `
       });
     }
 
-    // 设备感知分片池：移动/慢网更少并发、更长保护重试；进度 UI 按 TRANSFER_PAINT_INTERVAL_MS 节流
     function runPartPool(s, file, todo, base, onProgress) {
       var net = transferNetwork();
       var maxAttempts = uploadMaxAttempts(net);
@@ -329,7 +312,6 @@ const HOME_SCRIPT = `
         report(false);
       }
       function worker() {
-        // 一片彻底失败后不再取新片：继续传只是白耗上行带宽
         if (bail || !queue.length) return Promise.resolve();
         var n = queue.shift();
         return putPart(s, file, n, onLoaded, maxAttempts).then(function () {
@@ -348,7 +330,6 @@ const HOME_SCRIPT = `
       return Promise.all(workers).then(function () { if (bail) throw bail; });
     }
 
-    // ---- 分片会话持久化：刷新/断网重试后凭 upload_id 续传，避免移动端慢上传从头再来 ----
     var PENDING_PREFIX = 'fcb_chunk_upload:';
     function pendingKey(file, params, code, reserved) {
       return PENDING_PREFIX + encodeURIComponent([
@@ -429,7 +410,6 @@ const HOME_SCRIPT = `
           handle = session.upload_id;
           return session;
         }).catch(function (e) {
-          // 任务已被清理/过期：移除本地记录并按新任务初始化；网络错误则保留以便重试续传
           if (e && e.status === 404) { dropPending(storeKey); return null; }
           throw e;
         });
@@ -456,7 +436,6 @@ const HOME_SCRIPT = `
             });
         });
       }).catch(function (e) {
-        // 404 任务已消失；仅永久性 4xx 才 abort 释放，网络/5xx/冲突保留会话供再次提交续传
         var status = e && e.status;
         if (status === 404) dropPending(storeKey);
         if (handle && status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429) {
@@ -469,7 +448,6 @@ const HOME_SCRIPT = `
       });
     }
 
-    // 图片在浏览器端生成缩略图（≤${MAX_THUMB_BYTES / 1024}KB webp），失败不影响主上传
     function uploadThumb(file, code) {
       if (!/^image\\//.test(file.type || '')) return Promise.resolve();
       return new Promise(function (resolve) {
@@ -591,7 +569,6 @@ const HOME_SCRIPT = `
       return false;
     }
 
-    // ---- 文本分享 ----
     function updateTextBytes(el) {
       var out = document.getElementById('textBytes');
       if (out) out.textContent = fmtBytes(new TextEncoder().encode(el.value).length);
@@ -612,7 +589,6 @@ const HOME_SCRIPT = `
       return true;
     }
 
-    // 浏览器后退会从 bfcache 恢复表单页：按钮/进度条可能还停在「上传中」，必须一起还原
     window.addEventListener('pageshow', function () {
       var b = document.getElementById('textSubmitBtn');
       if (b) { b.disabled = false; b.textContent = SEND_LABEL; }
@@ -632,7 +608,6 @@ const HOME_SCRIPT = `
       initDropZone();
       bindExpire('fileExpireValue', 'fileExpireStyle', 'fileMaxDownloads');
       bindExpire('textExpireValue', 'textExpireStyle', 'textMaxDownloads');
-      // 页头「发件」带 ?send=1 回主页：默认焦点在取件框上，这里把视线挪到发件区
       if (/[?&]send=1/.test(location.search)) {
         var dz = document.getElementById('dropZone');
         if (dz) { dz.scrollIntoView({ block: 'center' }); dz.focus(); }
@@ -640,7 +615,6 @@ const HOME_SCRIPT = `
     });
 `;
 
-/** 四格取件码逻辑（首页与取件页共用） */
 export const CODE_GROUPS_SCRIPT = `
 
     function codeGroupBoxes(group) {
@@ -656,7 +630,6 @@ export const CODE_GROUPS_SCRIPT = `
       autoSubmitPickup(group, hidden.value);
     }
 
-    // 四位填满即取件；只认带 data-autosubmit 的那组，发件表单的自定义码不会误触发
     function autoSubmitPickup(group, value) {
       if (!group.hasAttribute('data-autosubmit') || !/^\\d{4}$/.test(value)) return;
       var form = group.closest('form');
@@ -679,8 +652,6 @@ export const CODE_GROUPS_SCRIPT = `
             syncCodeGroup(group);
           });
           b.addEventListener('keydown', function (e) {
-            // maxlength=1 会让浏览器直接拒绝在已填格中再输入字符（必须先删），
-            // 这里拦下数字键做「覆盖输入」
             if (/^[0-9]$/.test(e.key) && b.value) {
               e.preventDefault();
               b.value = e.key;
@@ -725,5 +696,4 @@ export const CODE_GROUPS_SCRIPT = `
   ;
 `;
 
-/** 首页脚本 = 上传逻辑 + 四格码逻辑 */
 export const HOME_JS = `${HOME_SCRIPT}\n${CODE_GROUPS_SCRIPT}`;

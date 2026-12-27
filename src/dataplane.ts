@@ -1,8 +1,3 @@
-/**
- * 传输数据面：下载与上传直接从入口分流，不进入 Hono 路由与全局中间件。
- * 与 Hono 路径保持同一套语义（Range / 计数 / 错误页 / 安全头 / 错误 JSON），字节流不经过框架层。
- */
-
 import type { Env } from './types';
 import { ensureSchemaSafe } from './db';
 import { getConfig } from './config';
@@ -21,12 +16,10 @@ import {
 } from './respond';
 import { errorPage } from './templates/pages';
 
-/** 数据面统一策略：安全头 + Vary + API no-store（流式响应不重建 body） */
 function withBaseline(res: Response): Response {
   return withResponseHeaders(res, { apiPath: true, varyOrigin: true });
 }
 
-/** 匹配 /api/download/:code（单段路径）；不匹配返回 null 交给 Hono */
 export function matchDownloadCode(url: URL): string | null {
   const prefix = '/api/download/';
   if (!url.pathname.startsWith(prefix)) return null;
@@ -39,7 +32,6 @@ export function matchDownloadCode(url: URL): string | null {
   }
 }
 
-/** 匹配 PUT /api/upload/chunk/:upload_id/:index（两段完整路径；非法序号交给 chunkPut 统一回 422）；不匹配交给 Hono */
 export function matchChunkPut(url: URL): { uploadId: string; index: number } | null {
   const prefix = '/api/upload/chunk/';
   if (!url.pathname.startsWith(prefix)) return null;
@@ -56,7 +48,6 @@ export function matchChunkPut(url: URL): { uploadId: string; index: number } | n
   return { uploadId: decode(segs[0]), index: /^\d+$/.test(rawIndex) ? Number(rawIndex) : NaN };
 }
 
-/** 上传数据面：POST /api/upload（普通上传） */
 export async function handleUploadDataPlane(request: Request, env: Env): Promise<Response> {
   try {
     await ensureSchemaSafe(env.DB);
@@ -67,7 +58,6 @@ export async function handleUploadDataPlane(request: Request, env: Env): Promise
   }
 }
 
-/** 上传数据面：PUT /api/upload/chunk/:upload_id/:index（单分片） */
 export async function handleChunkPutDataPlane(
   request: Request,
   env: Env,
@@ -100,7 +90,6 @@ export async function handleDownloadDataPlane(
       clientIp: getClientIp(request.headers),
       rangeHeader: request.headers.get('range'),
       ifRange: request.headers.get('if-range'),
-      // 同一次逻辑下载的续传/重试/回退请求：仅不限次数文件跳过计数
       continuation: new URL(request.url).searchParams.get('cont') === '1',
       defer: (task) => {
         void deferTask(ctx, task);
