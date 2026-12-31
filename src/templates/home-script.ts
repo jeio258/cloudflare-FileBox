@@ -318,6 +318,8 @@ const HOME_SCRIPT = `
     function runPartPool(s, file, todo, base, onProgress) {
       var net = transferNetwork();
       var maxAttempts = uploadMaxAttempts(net);
+      var lanesMax = uploadConcurrency(net);
+      var active = 0;
       var queue = todo.slice();
       var live = {};
       var finished = 0;
@@ -343,19 +345,29 @@ const HOME_SCRIPT = `
       function worker() {
         if (bail || !queue.length) return Promise.resolve();
         var n = queue.shift();
+        active += 1;
+        var started = Date.now();
         return putPart(s, file, n, onLoaded, maxAttempts).then(function () {
+          active -= 1;
           live[n] = partSize(n);
           finished += 1;
           report(true);
+          var secs = (Date.now() - started) / 1000;
+          var speed = secs > 0 ? partSize(n) / secs : 0;
+          var before = lanesMax;
+          if (speed >= UPLOAD_SPEED_UP_BPS && lanesMax < UPLOAD_LANES_MAX) lanesMax += 1;
+          else if (speed < UPLOAD_SPEED_DOWN_BPS && lanesMax > 1) lanesMax -= 1;
+          if (lanesMax > before && queue.length) workers.push(worker());
+          if (active >= lanesMax) return undefined;
           return worker();
         }, function (e) {
+          active -= 1;
           if (!bail) bail = e;
         });
       }
       report(true);
       var workers = [];
-      var lanes = Math.min(uploadConcurrency(net), queue.length);
-      for (var i = 0; i < lanes; i++) workers.push(worker());
+      for (var i = 0; i < Math.min(lanesMax, queue.length); i++) workers.push(worker());
       return Promise.all(workers).then(function () { if (bail) throw bail; });
     }
 

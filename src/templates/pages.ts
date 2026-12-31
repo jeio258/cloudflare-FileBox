@@ -5,7 +5,9 @@ import {
   CHUNK_SIZE,
   DEFAULT_EXPIRE_DAYS,
   DOWNLOAD_PARALLEL_CHUNK,
+  DOWNLOAD_PARALLEL_MOBILE_CHUNK,
   DOWNLOAD_PARALLEL_MOBILE_MAX,
+  DOWNLOAD_PARALLEL_MOBILE_MIN,
   DOWNLOAD_PARALLEL_MAX,
   DOWNLOAD_PARALLEL_MIN,
   MAX_CONFIG_EXPIRE_DAYS,
@@ -336,13 +338,17 @@ export function filePage(
           var TYPE = ${inlineJson(file.mimeType || '')};
           var MIN = ${DOWNLOAD_PARALLEL_MIN};
           var MAX = ${DOWNLOAD_PARALLEL_MAX};
-          var MOBILE_MAX = ${DOWNLOAD_PARALLEL_MOBILE_MAX};
           var CHUNK = ${DOWNLOAD_PARALLEL_CHUNK};
-          if (SIZE <= MIN) return;
           if (${inlineJson(file.maxDownloads)} >= 0) return;
           var net = transferNetwork();
           if (net.saveData) return;
-          if (SIZE > (net.mobile ? MOBILE_MAX : MAX)) return;
+          if (net.mobile) {
+            MIN = ${DOWNLOAD_PARALLEL_MOBILE_MIN};
+            CHUNK = ${DOWNLOAD_PARALLEL_MOBILE_CHUNK};
+            MAX = ${DOWNLOAD_PARALLEL_MOBILE_MAX};
+          }
+          if (SIZE <= MIN) return;
+          if (SIZE > MAX) return;
           var CONCURRENCY = downloadConcurrency(net);
           var wrap = document.getElementById('dlProgress');
           var bar = document.getElementById('dlBar');

@@ -431,9 +431,6 @@ export async function chunkPut(
     if (declared === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
     if (declared > CHUNK_SIZE) throw new HttpError(413, MESSAGES.chunkTooLarge);
   }
-  const bodyPromise = readRequestBytes(request, CHUNK_SIZE, MESSAGES.chunkTooLarge);
-  bodyPromise.catch(() => {});
-
   const task = await chunkTaskForPut(env, uploadId);
   const r2UploadId = task?.r2UploadId;
   if (!task || !r2UploadId) {
@@ -448,15 +445,21 @@ export async function chunkPut(
     throw new HttpError(422, MESSAGES.chunkPartSizeInvalid(index + 1, declared, expected));
   }
 
-  const data = await bodyPromise;
-  if (data.byteLength === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
-  if (data.byteLength !== expected) {
-    throw new HttpError(422, MESSAGES.chunkPartSizeInvalid(index + 1, data.byteLength, expected));
+  let body: ReadableStream<Uint8Array> | Uint8Array;
+  if (declared === expected && request.body) {
+    body = request.body;
+  } else {
+    const data = await readRequestBytes(request, CHUNK_SIZE, MESSAGES.chunkTooLarge);
+    if (data.byteLength === 0) throw new HttpError(422, MESSAGES.chunkEmpty);
+    if (data.byteLength !== expected) {
+      throw new HttpError(422, MESSAGES.chunkPartSizeInvalid(index + 1, data.byteLength, expected));
+    }
+    body = data;
   }
 
   let etag: string;
   try {
-    etag = await uploadMultipartPart(env.FILE_STORE, fileKey(task.code), r2UploadId, index + 1, data);
+    etag = await uploadMultipartPart(env.FILE_STORE, fileKey(task.code), r2UploadId, index + 1, body);
   } catch (e) {
     if (isMultipartGoneError(e)) {
       forgetChunkTask(uploadId);
