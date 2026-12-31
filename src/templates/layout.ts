@@ -25,7 +25,10 @@ export function layout(
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#101012" media="(prefers-color-scheme: dark)">
+  <style>html{background:#f5f5f7}@media (prefers-color-scheme: dark){html{background:#101012}}</style>
   <title>${title}</title>
   <meta name="description" content="${escapeHtml(description)}">
   <link rel="icon" href="https://q1.qlogo.cn/g?b=qq&nk=2847495839&s=640">

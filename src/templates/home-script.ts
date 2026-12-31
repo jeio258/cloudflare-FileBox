@@ -1,5 +1,6 @@
 import { TRANSFER_JS } from './transfer';
 import {
+  REQUEST_TIMEOUT_MS,
   CHUNK_SIZE,
   CHUNK_STALE_MS,
   CHUNK_THRESHOLD,
@@ -169,6 +170,10 @@ const HOME_SCRIPT = `
     }
 
     function fetchJson(url, init) {
+      init = Object.assign({}, init || {});
+      var ctrl = new AbortController();
+      init.signal = ctrl.signal;
+      var timer = setTimeout(function () { ctrl.abort(); }, ${REQUEST_TIMEOUT_MS});
       return fetch(url, init)
         .catch(function () {
           var e = new Error('网络错误');
@@ -183,7 +188,8 @@ const HOME_SCRIPT = `
             e.retryable = r.status >= 500 || r.status === 408;
             throw e;
           });
-        });
+        })
+        .then(function (v) { clearTimeout(timer); return v; }, function (e) { clearTimeout(timer); throw e; });
     }
 
     function turnstileToken() {
@@ -203,6 +209,7 @@ const HOME_SCRIPT = `
           Object.keys(headers).forEach(function (k) { if (headers[k]) xhr.setRequestHeader(k, headers[k]); });
           if (o.onUploadProgress) {
             xhr.upload.onprogress = function (e) {
+              kick();
               if (!e.lengthComputable) return;
               uploaded = e.loaded;
               total = e.total;
@@ -222,8 +229,28 @@ const HOME_SCRIPT = `
             reject(err);
           };
           xhr.onerror = function () {
+            clearTimeout(idle);
             var err = new Error(o.label + '：网络错误');
             err.retryable = o.idempotent !== false || !(total && uploaded >= total);
+            reject(err);
+          };
+          var stalled = false;
+          var idle = setTimeout(stall, TRANSFER_STALL_MS);
+          function stall() {
+            stalled = true;
+            xhr.abort();
+          }
+          function kick() {
+            clearTimeout(idle);
+            idle = setTimeout(stall, TRANSFER_STALL_MS);
+          }
+          xhr.upload.onprogress = kick;
+          xhr.onprogress = kick;
+          xhr.onloadend = function () { clearTimeout(idle); };
+          xhr.onabort = function () {
+            if (!stalled) return;
+            var err = new Error(o.label + '：网络中断，正在重试');
+            err.retryable = true;
             reject(err);
           };
           xhr.send(o.body);

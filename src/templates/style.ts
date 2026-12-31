@@ -101,7 +101,7 @@ body.bg-ready {
 .container {
   max-width: 460px;
   margin: 0 auto;
-  padding: 40px 16px 64px;
+  padding: 40px 16px calc(64px + env(safe-area-inset-bottom, 0px));
 }
 .container.container-wide {
   max-width: 720px;
@@ -775,6 +775,10 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 }
 
 @media (max-width: 560px) {
+  .card {
+    backdrop-filter: blur(12px) saturate(1.15);
+    -webkit-backdrop-filter: blur(12px) saturate(1.15);
+  }
   .header {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;

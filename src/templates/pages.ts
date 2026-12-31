@@ -5,6 +5,7 @@ import {
   CHUNK_SIZE,
   DEFAULT_EXPIRE_DAYS,
   DOWNLOAD_PARALLEL_CHUNK,
+  DOWNLOAD_PARALLEL_MOBILE_MAX,
   DOWNLOAD_PARALLEL_MAX,
   DOWNLOAD_PARALLEL_MIN,
   MAX_CONFIG_EXPIRE_DAYS,
@@ -335,11 +336,13 @@ export function filePage(
           var TYPE = ${inlineJson(file.mimeType || '')};
           var MIN = ${DOWNLOAD_PARALLEL_MIN};
           var MAX = ${DOWNLOAD_PARALLEL_MAX};
+          var MOBILE_MAX = ${DOWNLOAD_PARALLEL_MOBILE_MAX};
           var CHUNK = ${DOWNLOAD_PARALLEL_CHUNK};
-          if (SIZE <= MIN || SIZE > MAX) return;
+          if (SIZE <= MIN) return;
           if (${inlineJson(file.maxDownloads)} >= 0) return;
           var net = transferNetwork();
           if (net.saveData) return;
+          if (SIZE > (net.mobile ? MOBILE_MAX : MAX)) return;
           var CONCURRENCY = downloadConcurrency(net);
           var wrap = document.getElementById('dlProgress');
           var bar = document.getElementById('dlBar');
@@ -387,8 +390,15 @@ export function filePage(
                 var reader = res.body.getReader();
                 var parts = [];
                 var got = 0;
+                var idle;
+                function stalled() {
+                  return new Promise(function (_, no) {
+                    idle = setTimeout(function () { reader.cancel().catch(function () {}); no(new Error('下载停滞')); }, TRANSFER_STALL_MS);
+                  });
+                }
                 function pump() {
-                  return reader.read().then(function (r) {
+                  return Promise.race([reader.read(), stalled()]).then(function (r) {
+                    clearTimeout(idle);
                     if (r.done) {
                       var out = new Uint8Array(got);
                       var off = 0;

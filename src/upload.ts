@@ -401,6 +401,23 @@ async function requireSession(env: Env, uploadId: string): Promise<{ task: Chunk
   return { task, r2UploadId: task.r2UploadId };
 }
 
+const TASK_CACHE_MS = 10 * 60_000;
+const taskCache = new Map<string, { task: ChunkTask; at: number }>();
+const forgetChunkTask = (uploadId: string): void => {
+  taskCache.delete(uploadId);
+};
+
+async function chunkTaskForPut(env: Env, uploadId: string): Promise<ChunkTask | null> {
+  const hit = taskCache.get(uploadId);
+  if (hit && Date.now() - hit.at < TASK_CACHE_MS) return hit.task;
+  const task = await getChunkTask(env.DB, uploadId);
+  if (task) {
+    if (taskCache.size > 500) taskCache.clear();
+    taskCache.set(uploadId, { task, at: Date.now() });
+  }
+  return task;
+}
+
 export async function chunkPut(
   env: Env,
   request: Request,
@@ -417,7 +434,12 @@ export async function chunkPut(
   const bodyPromise = readRequestBytes(request, CHUNK_SIZE, MESSAGES.chunkTooLarge);
   bodyPromise.catch(() => {});
 
-  const { task, r2UploadId } = await requireSession(env, uploadId);
+  const task = await chunkTaskForPut(env, uploadId);
+  const r2UploadId = task?.r2UploadId;
+  if (!task || !r2UploadId) {
+    forgetChunkTask(uploadId);
+    throw new HttpError(404, MESSAGES.chunkMissing);
+  }
   if (task.completingAt > 0) throw new HttpError(409, MESSAGES.chunkCompleting);
   if (index >= task.totalChunks) throw new HttpError(422, MESSAGES.chunkIndexInvalid);
 
@@ -432,7 +454,16 @@ export async function chunkPut(
     throw new HttpError(422, MESSAGES.chunkPartSizeInvalid(index + 1, data.byteLength, expected));
   }
 
-  const etag = await uploadMultipartPart(env.FILE_STORE, fileKey(task.code), r2UploadId, index + 1, data);
+  let etag: string;
+  try {
+    etag = await uploadMultipartPart(env.FILE_STORE, fileKey(task.code), r2UploadId, index + 1, data);
+  } catch (e) {
+    if (isMultipartGoneError(e)) {
+      forgetChunkTask(uploadId);
+      throw new HttpError(404, MESSAGES.chunkMissing);
+    }
+    throw e;
+  }
   const saved = await saveChunkPart(env.DB, task.uploadId, index, etag);
   if (!saved) throw new HttpError(409, MESSAGES.chunkCompleting);
   return { ok: true, index };
@@ -481,6 +512,7 @@ export async function chunkComplete(env: Env, uploadId: string): Promise<UploadR
       clientIp: task.clientIp,
     });
 
+    forgetChunkTask(task.uploadId);
     await removeSessionRecord(env.FILE_STORE, task.uploadId);
     await dropChunkRecords(env.DB, task.uploadId, task.code, false).catch((e) =>
       console.error(JSON.stringify({ event: 'chunk_purge_failed', uploadId: task.uploadId, error: String(e) })),
@@ -533,6 +565,7 @@ interface PurgeOptions {
 }
 
 async function purgeChunkArtifacts(env: Env, task: ChunkTask, opts: PurgeOptions): Promise<void> {
+  forgetChunkTask(task.uploadId);
   if (task.r2UploadId) {
     await abortSessionAndRecord(env, task.uploadId, fileKey(task.code), task.r2UploadId);
   } else {
