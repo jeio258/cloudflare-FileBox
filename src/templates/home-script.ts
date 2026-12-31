@@ -244,7 +244,7 @@ const HOME_SCRIPT = `
             clearTimeout(idle);
             idle = setTimeout(stall, TRANSFER_STALL_MS);
           }
-          xhr.upload.onprogress = kick;
+          if (!o.onUploadProgress) xhr.upload.onprogress = kick;
           xhr.onprogress = kick;
           xhr.onloadend = function () { clearTimeout(idle); };
           xhr.onabort = function () {
