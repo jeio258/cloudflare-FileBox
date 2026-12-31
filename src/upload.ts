@@ -37,6 +37,7 @@ import {
   CHUNK_SIZE,
   CHUNK_STALE_MS,
   CHUNK_THRESHOLD,
+  CODE_LENGTH,
   CODE_RESERVATION_MS,
   HttpError,
   MAX_JSON_BODY_BYTES,
@@ -93,8 +94,9 @@ export async function allocateCodeRun(env: Env, count: number): Promise<string[]
     throw new HttpError(422, MESSAGES.codeCountRange);
   }
   for (let attempt = 0; attempt < 40; attempt++) {
-    const start = Math.floor(Math.random() * (10000 - count + 1));
-    const codes = Array.from({ length: count }, (_, i) => String(start + i).padStart(4, '0'));
+    const space = 10 ** CODE_LENGTH;
+    const start = Math.floor(Math.random() * (space - count + 1));
+    const codes = Array.from({ length: count }, (_, i) => String(start + i).padStart(CODE_LENGTH, '0'));
     if (await claimCodes(env.DB, codes, CODE_RESERVATION_MS)) return codes;
   }
   throw new HttpError(500, MESSAGES.codeRunFailed);

@@ -2,6 +2,7 @@ import type { FileRecord } from '../types';
 import { displayFilename } from '../files';
 import {
   ADMIN_PAGE_SIZE,
+  CODE_LENGTH,
   CHUNK_SIZE,
   DEFAULT_EXPIRE_DAYS,
   DOWNLOAD_PARALLEL_CHUNK,
@@ -81,7 +82,7 @@ function codeBoxes(o: {
 }): string {
   const aria = o.ariaPrefix || '取件码';
   const nameAttr = o.name ? ` name="${o.name}"` : '';
-  const boxes = [1, 2, 3, 4]
+  const boxes = Array.from({ length: CODE_LENGTH }, (_, i) => i + 1)
     .map(
       (n) =>
         `        <input class="code-box" type="text" maxlength="1" inputmode="numeric" pattern="[0-9]" autocomplete="off"${
@@ -113,7 +114,7 @@ export function homePage(opts: HomeOptions): string {
   const maxBytes = opts.maxFileSize > 0 ? opts.maxFileSize : opts.chunkThreshold;
 
   const pickupCard = `
-    ${pageHeader('FileCodeBox', '像取快递一样取文件', '<a href="/admin">管理</a>')}
+    ${pageHeader('Cloudflare FileBox', '文件与文本临时分享', '<a href="/admin">管理</a>')}
     <form action="/r" method="get" class="pickup-form" onsubmit="return submitPickup(event)">
 ${codeBoxes({ groupId: 'pickupBoxes', hiddenId: 'pickupCode', name: 'code', autofocus: true, autosubmit: true })}
       <button type="submit" class="btn btn-warm btn-auto">取件</button>
@@ -152,7 +153,7 @@ ${expireControl({ valueId: 'fileExpireValue', styleId: 'fileExpireStyle', days }
               </div>
             </div>
             <div class="input-group">
-              <label>自定义取件码 <span class="hint">（可选，留空自动生成）</span></label>
+              <label for="fileCode">自定义取件码 <span class="hint">（可选，留空自动生成）</span></label>
 ${codeBoxes({ groupId: 'fileCodeBoxes', hiddenId: 'fileCode', name: 'code', ariaPrefix: '自定义取件码' })}
             </div>
           </div>
@@ -187,7 +188,7 @@ ${expireControl({ valueId: 'textExpireValue', styleId: 'textExpireStyle', names:
               </div>
             </div>
             <div class="input-group">
-              <label>自定义取件码 <span class="hint">（可选，留空自动生成）</span></label>
+              <label for="textCode">自定义取件码 <span class="hint">（可选，留空自动生成）</span></label>
 ${codeBoxes({ groupId: 'textCodeBoxes', hiddenId: 'textCode', name: 'code', ariaPrefix: '自定义取件码' })}
             </div>
           </div>
@@ -207,11 +208,11 @@ ${codeBoxes({ groupId: 'textCodeBoxes', hiddenId: 'textCode', name: 'code', aria
 `;
 
   return layout(
-    'FileCodeBox',
+    'Cloudflare FileBox',
     card(pickupCard) + card(sendCard),
     false,
     opts.wallpaperUrl ?? '',
-    'FileCodeBox 临时文件分享：上传文件或文本，获取 4 位取件码，随时随地安全取件。',
+    'Cloudflare FileBox：上传文件或文本，生成 5 位取件码，凭取件码下载。',
   );
 }
 
@@ -224,7 +225,7 @@ ${codeBoxes({ groupId: 'pickupBoxes', hiddenId: 'pickupCode', name: 'code', auto
       <button type="submit" class="btn btn-primary btn-auto">取件</button>
     </form>
     ${codeGroupsScript()}`;
-  return layout('取件', card(content), false, wallpaperUrl, '输入 4 位取件码，下载 FileCodeBox 中分享的文件或文本。');
+  return layout('取件', card(content), false, wallpaperUrl, '输入 5 位取件码，下载分享的文件或查看文本。');
 }
 
 function fileMeta(file: FileRecord): string {
@@ -315,7 +316,7 @@ export function filePage(
           });
         }
         </script>`;
-    return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl, '查看并下载 FileCodeBox 分享的文件或文本。');
+    return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl, '凭取件码下载文件或查看文本。');
   }
 
   const left = `
@@ -511,7 +512,7 @@ export function filePage(
           });
         })();
         </script>`;
-  return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl, '查看并下载 FileCodeBox 分享的文件或文本。');
+  return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl, '凭取件码下载文件或查看文本。');
 }
 
 export function errorPage(title: string, message: string, wallpaperUrl = ''): string {
@@ -519,18 +520,18 @@ export function errorPage(title: string, message: string, wallpaperUrl = ''): st
     <div class="header"><h1>${escapeHtml(title)}</h1></div>
     <p style="text-align:center">${escapeHtml(message)}</p>
     <a href="/" class="btn btn-secondary" style="margin-top:16px">返回</a>`;
-  return layout(escapeHtml(title), card(content), false, wallpaperUrl, 'FileCodeBox 页面提示。');
+  return layout(escapeHtml(title), card(content), false, wallpaperUrl, 'Cloudflare FileBox 页面提示。');
 }
 
 export function adminLoginPage(error?: string, wallpaperUrl = ''): string {
   const content = `
-    ${pageHeader('管理员登录', 'FileCodeBox 后台管理', '<a href="/">首页</a>')}
+    ${pageHeader('管理员登录', 'Cloudflare FileBox 管理后台', '<a href="/">首页</a>')}
     ${error ? `<div style="color:var(--color-danger);text-align:center;margin-bottom:16px;font-size:14px">${escapeHtml(error)}</div>` : ''}
     <form action="/admin/login" method="post">
       <div class="input-group"><label for="adminPassword">密码</label><input id="adminPassword" type="password" name="password" class="input" placeholder="输入管理员密码" required autofocus></div>
       <button type="submit" class="btn btn-primary">登录</button>
     </form>`;
-  return layout('管理员登录', card(content), false, wallpaperUrl, 'FileCodeBox 管理员登录。');
+  return layout('管理员登录', card(content), false, wallpaperUrl, 'Cloudflare FileBox 管理员登录。');
 }
 
 const ADMIN_TITLE = '管理面板';
@@ -646,7 +647,7 @@ export function adminPanel(
       ${page > 1 ? `<a href="${pageUrl(page - 1)}">&larr; 上一页</a>` : ''}
       ${page < totalPages ? `<a href="${pageUrl(page + 1)}">下一页 &rarr;</a>` : ''}
     </div>`;
-  return layout(ADMIN_TITLE, card(content), true, wallpaperUrl, 'FileCodeBox 管理面板：查看与管理已上传文件。');
+  return layout(ADMIN_TITLE, card(content), true, wallpaperUrl, 'Cloudflare FileBox 管理面板：管理已上传的文件。');
 }
 
 export interface SettingsInput {
@@ -706,5 +707,5 @@ export function adminSettingsPage(o: SettingsInput, saved = false): string {
       </div>
       <button type="submit" class="btn btn-primary">保存设置</button>
     </form>`;
-  return layout('系统设置', card(content), true, o.config.wallpaperUrl, 'FileCodeBox 系统设置。');
+  return layout('系统设置', card(content), true, o.config.wallpaperUrl, 'Cloudflare FileBox 系统设置。');
 }

@@ -82,12 +82,12 @@ async function test() {
     const textContent = '无头浏览器测试文本内容 ' + Date.now();
     await page.fill('#textInput', textContent);
     await page.click('#textSubmitBtn');
-    await page.waitForURL(/\/r\/\d{4}/, { timeout: 30000 });
+    await page.waitForURL(/\/r\/\d{5}/, { timeout: 30000 });
     await page.waitForLoadState('networkidle', { timeout: 30000 });
     await page.waitForTimeout(2000);
     const url = page.url();
     results.textUpload = { url };
-    const codeMatch = url.match(/\/r\/(\d{4})/) || (await page.locator('.code-value').textContent().catch(() => '')).match(/(\d{4})/);
+    const codeMatch = url.match(/\/r\/(\d{5})/) || (await page.locator('.code-value').textContent().catch(() => '')).match(/(\d{5})/);
     if (codeMatch) textCode = codeMatch[1];
     results.textUpload.code = textCode;
     console.log(`  URL: ${url}`);
@@ -131,7 +131,7 @@ async function test() {
     await page.waitForTimeout(5000);
     const url = page.url();
     results.fileUpload = { url };
-    const codeMatch = url.match(/\/r\/(\d{4})/);
+    const codeMatch = url.match(/\/r\/(\d{5})/);
     if (codeMatch) fileCode = codeMatch[1];
     results.fileUpload.code = fileCode;
     console.log(`  URL: ${url}`);

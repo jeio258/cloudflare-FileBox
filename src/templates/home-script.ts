@@ -677,7 +677,7 @@ export const CODE_GROUPS_SCRIPT = `
     }
 
     function autoSubmitPickup(group, value) {
-      if (!group.hasAttribute('data-autosubmit') || !/^\\d{4}$/.test(value)) return;
+      if (!group.hasAttribute('data-autosubmit') || !/^\\d{5}$/.test(value)) return;
       var form = group.closest('form');
       if (!form || form.dataset.submitting === '1') return;
       form.dataset.submitting = '1';
@@ -714,7 +714,7 @@ export const CODE_GROUPS_SCRIPT = `
             else if (e.key === 'ArrowRight' && i < boxes.length - 1) boxes[i + 1].focus();
           });
           b.addEventListener('paste', function (e) {
-            var text = ((e.clipboardData || window.clipboardData).getData('text') || '').replace(/\\D/g, '').slice(0, 4);
+            var text = ((e.clipboardData || window.clipboardData).getData('text') || '').replace(/\\D/g, '').slice(0, 5);
             if (!text) return;
             e.preventDefault();
             text.split('').forEach(function (ch, j) { if (boxes[j]) boxes[j].value = ch; });
@@ -727,7 +727,7 @@ export const CODE_GROUPS_SCRIPT = `
 
     function submitPickup(e) {
       var hidden = document.getElementById('pickupCode');
-      if (!hidden || !/^\\d{4}$/.test(hidden.value)) {
+      if (!hidden || !/^\\d{5}$/.test(hidden.value)) {
         e.preventDefault();
         var boxes = document.querySelectorAll('#pickupBoxes .code-box');
         for (var i = 0; i < boxes.length; i++) {

@@ -91,7 +91,7 @@ await check('首页', async () => {
   const res = await req('/');
   expectStatus(res, 200);
   const html = await res.text();
-  if (!html.includes('FileCodeBox')) throw new Error('首页内容异常');
+  if (!html.includes('Cloudflare FileBox')) throw new Error('首页内容异常');
   return `${html.length}B`;
 });
 
@@ -127,7 +127,7 @@ await check('文本上传 → 读取一致', async () => {
   });
   if (![200, 303].includes(res.status)) throw new Error(`HTTP ${res.status}`);
   const loc = res.headers.get('location') || '';
-  const code = loc.match(/\/r\/(\d{4})/)?.[1];
+  const code = loc.match(/\/r\/(\d{5})/)?.[1];
   if (!code) throw new Error(`未拿到取件码（location=${loc}）`);
   const got = await (await req(`/api/text/${code}`)).text();
   if (got !== text) throw new Error('文本内容不一致');

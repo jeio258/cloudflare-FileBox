@@ -39,7 +39,7 @@ export const RATE_LIMITS = {
 export type RateKind = keyof typeof RATE_LIMITS;
 
 export const MESSAGES = {
-  codeFormat: '取件码必须为 4 位数字',
+  codeFormat: '取件码必须为 5 位数字',
   codeTaken: '取件码已被占用',
   codeNotReserved: '取件码未被预占或已失效',
   codeGenerateFailed: '无法生成唯一取件码',
@@ -121,17 +121,19 @@ export const publicMessage = (e: unknown, fallback: string): string => {
   return fallback;
 };
 
+export const CODE_LENGTH = 5;
+
 export function generateCode(): string {
   const bytes = new Uint8Array(1);
   let code = '';
-  while (code.length < 4) {
+  while (code.length < CODE_LENGTH) {
     crypto.getRandomValues(bytes);
     if (bytes[0] < 250) code += (bytes[0] % 10).toString();
   }
   return code;
 }
 
-export const isValidCode = (code: string): boolean => /^\d{4}$/.test(code);
+export const isValidCode = (code: string): boolean => new RegExp(`^\\d{${CODE_LENGTH}}$`).test(code);
 
 export function escapeHtml(str: string): string {
   return str

@@ -685,7 +685,8 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 .extra[open] > summary::after { transform: rotate(-135deg); }
 .extra-body { padding: 14px 14px 0; }
 
-.pickup-form { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.pickup-form { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pickup-form .code-boxes { gap: 6px; }
 .code-boxes { display: flex; gap: 10px; flex: 1; min-width: 0; }
 .input-group .code-boxes { flex: 0 1 auto; margin-top: 4px; }
 #fileCodeBoxes, #textCodeBoxes { width: 100%; justify-content: center; }
@@ -803,6 +804,11 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
   .fmetas { order: 4; flex: 1 1 100%; grid-template-columns: 52px 78px 44px 1fr; gap: 0 6px; }
 }
 
+@media (max-width: 479px) {
+  .pickup-form { flex-wrap: wrap; }
+  .pickup-form .btn-auto { width: 100%; justify-content: center; }
+}
+
 @media (max-width: 420px) {
   .container { padding: 24px 12px 48px; }
   .card { padding: 24px 18px; }
@@ -813,7 +819,8 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
   .dz { padding: 22px 14px; }
   .pickup-form { flex-wrap: wrap; }
   .code-boxes { gap: 8px; width: 100%; justify-content: space-between; }
-  .code-box { width: 100%; max-width: 56px; height: 54px; font-size: 21px; }
+  .code-box { flex: 0 1 auto; width: 56px; min-width: 0; height: 54px; font-size: 21px; }
+  #fileCodeBoxes, #textCodeBoxes { justify-content: center; }
   .pickup-form .btn-auto { width: 100%; justify-content: center; }
   .tip-bubble { max-width: 78vw; }
 }
