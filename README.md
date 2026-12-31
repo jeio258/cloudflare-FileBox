@@ -9,7 +9,7 @@
 - 📤 **上传文件** — 拖拽/粘贴/多选；获取 4 位纯数字取件码，存入 R2（超过 8MiB 自动分片，即 8 * 1024 * 1024 字节；上限后台可调，默认 300MB）
 - 🧩 **R2 原生分片** — 分片阈值与片大小均为 8MiB（8 * 1024 * 1024 字节）；上传并发按设备/网络自适应（慢网或省流 1、移动 2、桌面 3），单片重试次数（慢网 5、移动 4、桌面 3）带等待在线 + jitter 退避；客户端把 upload_id 记入本地存储，刷新/断网重试后查 status 跳过已传片续传，进度 UI 200ms 节流；对外字段为 `upload_id/total_chunks`，status 返回 `chunk_size`
 - 🔢 **批量连号** — 多文件时服务端分配连号取件码（独立限流 3 次/分）
-- 🖼️ **图片缩略图** — 浏览器端生成 webp（≤128KB），取件页预览；每文件一次、删除/过期级联
+- 🖼️ **图片缩略图** — 浏览器端生成 webp（≤128KB），取件页预览；每文件一次、删除/过期级联；不超过 60KB 时后台发送，不阻塞上传后的跳转
 - 📝 **文本分享** — 粘贴文本即得取件码；正文随 `/r/:code` 首屏一次请求内返回，`/api/text/:code` 供程序调用
 - 📥 **取件与下载** — 四格取件码填满自动提交；达上限后标题遮蔽 `***`；限下载次数文件走单请求并严格按请求原子计数（禁止用 Range 偏移绕过）；不限次数文件才启用并行 Range（总并发=慢网 2/移动 3/桌面 4），并行续传/重试/回退带 `cont=1` 不重复计数，一次点击只计一次
 - 🔐 **管理面板** — 列表/筛选/排序/删除/清理；统计已用与上限；系统设置页；密码 Secret 与 D1 哈希任一匹配均可登录，改密写入 D1 后立即生效，Secret 仍可作恢复通道
@@ -394,11 +394,11 @@ cloudflare-FileBox/
 - **分层单向依赖**：`utils` → `db`/`storage` → `config`/`expire` → `files`/`upload` → `auth` → `respond` → `routes/*` → `index`。路由只做参数与响应转换，业务逻辑单一实现
 - **命名边界**：数据库行为 snake_case（仅 `db.ts` 内），对外一律 camelCase 领域模型；线缆字段维持既有契约
 - **配置单一来源**：上限/有效期/配额/开关只存 D1 设置（后台可改），代码内置默认值兜底
-- **上传实现**：上传入口数据面直出并立即开始读请求体，与配置/限流/校验/取码并行；缺/非法 `Content-Length` 返回 411，空体返回 422；`<= 8MiB` 单请求在内存缓冲后写 R2，更大的单请求流式直写 R2。文本表单已知 `Content-Length` 时直接交原生 `request.formData()` 解析，仅未知长度走 `src/body.ts` 限长读取；文本 R2 put 与 D1 insert 并行落库，失败按成功侧回滚。JSON/缩略图/分片请求体同样带上限保护。前端对 `> 8MiB` 文件走 R2 原生 multipart 分片（分片阈值与片大小均为 8MiB = 8 * 1024 * 1024 字节，etag 存 D1）
+- **上传实现**：上传入口数据面直出并立即开始读请求体，与配置/限流/校验/取码并行；缺/非法 `Content-Length` 返回 411，空体返回 422；`<= 8MiB` 单请求在内存缓冲后写 R2，更大的单请求流式直写 R2。文本表单已知 `Content-Length` 时直接交原生 `request.formData()` 解析，仅未知长度走 `src/body.ts` 限长读取；文件与文本的 R2 put 均与 D1 insert 并行落库，R2 返回大小与声明不一致或任一侧失败时整体回滚。JSON/缩略图/分片请求体同样带上限保护。前端对 `> 8MiB` 文件走 R2 原生 multipart 分片（分片阈值与片大小均为 8MiB = 8 * 1024 * 1024 字节，etag 存 D1）
 - **响应与错误**：`respond.ts` 统一 json/html/compat 三种出口与响应头策略（Hono 中间件/onError/数据面共用 `applyResponseHeaders`/`withResponseHeaders`）；业务错误 `HttpError`，未知异常掩码并记录；数据面绕过框架但仍补齐基线安全头、`Vary: Origin` 与 API `no-store`
-- **下载实现**：`/api/download/:code` 从入口数据面直出（不经 Hono 路由与全局中间件），R2 流式返回 `ETag` / `Range` / `If-Range` 与 206；并行 Range 分段下载仅对 `> 8MiB 且 <= 128MiB` 且**不限次数（`max_downloads < 0`）** 的文件启用，`<= 8MiB`、`> 128MiB` 或限次文件走原生单流。计数由 `countModeOf` 判定：限次文件每个数据请求原子 +1（忽略 `cont`）；不限次文件一次逻辑下载计一次，续传/重试/回退带 `cont=1` 跳过计数，Range 偏移 > 0 的外部续传仅在从未计过时原子补计一次；HEAD 不计数但上限已满返回 403。Range 越界返回 416，If-Range 探测与 HEAD 未消费流会取消。首段响应头未返回前失败自动回退原生下载并 abort 在飞段，响应头返回后仅提示手动重试
+- **下载实现**：`/api/download/:code` 从入口数据面直出（不经 Hono 路由与全局中间件），无 Range 请求的 R2 读取与取件码查询并行，R2 流式返回 `ETag` / `Range` / `If-Range` 与 206；并行 Range 分段下载仅对 `> 8MiB 且 <= 128MiB` 且**不限次数（`max_downloads < 0`）** 的文件启用，`<= 8MiB`、`> 128MiB` 或限次文件走原生单流。计数由 `countModeOf` 判定：限次文件每个数据请求原子 +1（忽略 `cont`）；不限次文件一次逻辑下载计一次，续传/重试/回退带 `cont=1` 跳过计数，Range 偏移 > 0 的外部续传仅在从未计过时原子补计一次；HEAD 不计数但上限已满返回 403。Range 越界返回 416，If-Range 探测与 HEAD 未消费流会取消。首段响应头未返回前失败自动回退原生下载并 abort 在飞段，响应头返回后仅提示手动重试
 - **传输策略**：上传/下载共用 `TRANSFER_JS`（格式化/速率/网络档位/重试/节流）。分片上传并发按 慢网或省流=1、移动=2、桌面=3；上传尝试次数为 慢网5、移动4、桌面3，失败时等待网络恢复在线并带 jitter 退避重试；上传进度 DOM 刷新节流为 200ms。下载并发按 2G/3G=2、移动=3、桌面=4（总并发=首段+并发工作池），单片/分段重试最多 3 次，`saveData` 走原生单流。
-- **页面资源**：样式由 `layout.ts` 内联到 `<head>`（去掉同步外链阻塞）；首页脚本源码在 `templates/home-script.ts`，由 `npm run build:client`（esbuild）压缩生成 `home-script.min.ts`；`dev`/`deploy`/`build:pages` 已自动前置该步骤，内容哈希变更自动换 `?v=` URL 并 immutable 缓存
+- **页面资源**：样式表由 `/static/style.css?v=<内容哈希>` 提供，浏览器 immutable 长缓存，内容变更自动换 URL；首页脚本源码在 `templates/home-script.ts`，由 `npm run build:client`（esbuild）压缩生成 `home-script.min.ts`；`dev`/`deploy`/`build:pages` 已自动前置该步骤，内容哈希变更自动换 `?v=` URL 并 immutable 缓存
 - **测试**：`npm run smoke <域名>` 打真实地址 7 项，瞬时网络/网关错误自动重试（GET/HEAD 3 次、写请求 2 次），三类上传均使用 5 分钟短有效期；`scripts/browser-test.mjs` 端到端（幂等导航失败重试）
 - **取件码复用机制**：`fc_used_codes.expires_at` 预约 TTL（批量预占 30 分钟、单上传/adopt 6 小时；schema v7）；`claimCode` 原子排斥 `fc_files`/`fc_chunk_uploads` 同码并可回收过期无主预约；删除文件/过期清理先删 R2 再事务删 D1+释放码，分片回收在 D1 事务内收尾码，避免码复用竞态；作业幂等。
 - **下载计数**：`countModeOf` 单一判定；限次文件 `incrementDownload` 原子更新、每数据请求一次；不限次文件一次逻辑下载仅计一次（`cont=1` 跳过续传/重试/回退），HEAD 不计数。文本取件页与 `/api/text/:code` 复用同一计数判定

@@ -7,7 +7,7 @@ import {
   resolveShare,
 } from './files';
 import { chunkPut, uploadFile } from './upload';
-import { MESSAGES, getClientIp, publicMessage, statusOf } from './utils';
+import { MESSAGES, fileKey, getClientIp, publicMessage, statusOf } from './utils';
 import {
   deferTask,
   htmlResponse,
@@ -84,7 +84,11 @@ export async function handleDownloadDataPlane(
   try {
     await ensureSchemaSafe(env.DB);
 
+    const objPromise = request.headers.get('range')
+      ? undefined
+      : env.FILE_STORE.get(fileKey(code)).catch(() => null);
     const lookup = await resolveShare(env, code, {
+      objPromise,
       count: true,
       isHead,
       clientIp: getClientIp(request.headers),

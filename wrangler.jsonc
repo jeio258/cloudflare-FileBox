@@ -1,6 +1,7 @@
 {
-  "name": "filecodebox",
+  "name": "cloudflare-filebox",
   "main": "src/index.ts",
+  "pages_build_output_dir": "dist-pages",
   "account_id": "ea2143f29e816a521fc066bda417c798",
   "compatibility_date": "2025-08-16",
   "compatibility_flags": ["nodejs_compat"],

@@ -7,6 +7,7 @@ import { contentLengthOf, readRequestBytes } from './body';
 import {
   claimChunkComplete,
   claimCode,
+  claimCodes,
   dropChunkRecords,
   extendCodeReservation,
   codeInUse,
@@ -16,7 +17,6 @@ import {
   insertChunkTask,
   insertFile,
   listChunkParts,
-  releaseCode,
   releaseCodeIfUnused,
   saveChunkPart,
   takeStaleChunkTasks,
@@ -95,17 +95,7 @@ export async function allocateCodeRun(env: Env, count: number): Promise<string[]
   for (let attempt = 0; attempt < 40; attempt++) {
     const start = Math.floor(Math.random() * (10000 - count + 1));
     const codes = Array.from({ length: count }, (_, i) => String(start + i).padStart(4, '0'));
-    const claimed: string[] = [];
-    let ok = true;
-    for (const code of codes) {
-      if (!(await claimCode(env.DB, code, CODE_RESERVATION_MS))) {
-        ok = false;
-        break;
-      }
-      claimed.push(code);
-    }
-    if (ok) return codes;
-    await Promise.all(claimed.map((code) => releaseCode(env.DB, code)));
+    if (await claimCodes(env.DB, codes, CODE_RESERVATION_MS)) return codes;
   }
   throw new HttpError(500, MESSAGES.codeRunFailed);
 }
@@ -188,7 +178,8 @@ async function finalizeUpload(
       write(),
       insertFile(env.DB, { code, size: knownSize, ...meta }),
     ]);
-    if (w.status === 'fulfilled' && i.status === 'fulfilled') return w.value;
+    const sizeMismatch = w.status === 'fulfilled' && w.value !== knownSize;
+    if (w.status === 'fulfilled' && i.status === 'fulfilled' && !sizeMismatch) return w.value;
     if (i.status === 'fulfilled') {
       await deleteFileByCode(env.DB, code).catch((e) =>
         console.error(JSON.stringify({ event: 'upload_rollback_db_failed', code, error: String(e) })),
@@ -201,6 +192,7 @@ async function finalizeUpload(
       }
     }
     await releaseCodeIfUnused(env.DB, code).catch(() => {});
+    if (sizeMismatch) throw new HttpError(422, MESSAGES.invalidFileSize);
     throw (w.status === 'rejected' ? w.reason : (i as PromiseRejectedResult).reason);
   }
   try {
@@ -254,20 +246,15 @@ export async function uploadFile(env: Env, request: Request): Promise<UploadResu
       clientIp,
     },
     async () => {
-      if (buffered) {
-        const buf = await bodyPromise!;
-        if (buf.byteLength === 0) throw new HttpError(422, MESSAGES.bodyRequired);
-        const obj = await putFileObject(env.FILE_STORE, key, buf, r2Meta);
-        if (!obj) throw new Error('R2 put failed');
-        return obj.size;
+      const body = buffered ? await bodyPromise! : request.body;
+      if (!body || (buffered && (body as ArrayBuffer).byteLength === 0)) {
+        throw new HttpError(422, MESSAGES.bodyRequired);
       }
-      const body = request.body;
-      if (!body) throw new HttpError(422, MESSAGES.bodyRequired);
       const obj = await putFileObject(env.FILE_STORE, key, body, r2Meta);
       if (!obj) throw new Error('R2 put failed');
-      if (obj.size === 0) throw new HttpError(422, MESSAGES.bodyRequired);
       return obj.size;
     },
+    declared,
   );
   return { code, filename, size };
 }

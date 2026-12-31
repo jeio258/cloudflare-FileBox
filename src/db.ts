@@ -366,6 +366,43 @@ export async function extendCodeReservation(db: D1Database, code: string, ttlMs:
   return (result.meta.changes ?? 0) > 0;
 }
 
+export async function claimCodes(db: D1Database, codes: string[], ttlMs: number): Promise<boolean> {
+  const now = Date.now();
+  const results = await db.batch(
+    codes.map((code) =>
+      db
+        .prepare(
+          `INSERT INTO fc_used_codes(code, expires_at)
+           SELECT ?1, ?2
+           WHERE NOT EXISTS (SELECT 1 FROM fc_files WHERE code = ?1)
+             AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code = ?1)
+           ON CONFLICT(code) DO UPDATE SET expires_at = excluded.expires_at
+           WHERE fc_used_codes.expires_at <= ?3`,
+        )
+        .bind(code, now + ttlMs, now),
+    ),
+  );
+  const ok = results.every((r) => (r.meta.changes ?? 0) === 1);
+  if (!ok) await releaseCodesIfUnused(db, codes);
+  return ok;
+}
+
+export async function releaseCodesIfUnused(db: D1Database, codes: string[]): Promise<void> {
+  const BATCH = 25;
+  for (let i = 0; i < codes.length; i += BATCH) {
+    const batch = codes.slice(i, i + BATCH);
+    const ph = batch.map(() => '?').join(',');
+    await db
+      .prepare(
+        `DELETE FROM fc_used_codes WHERE code IN (${ph})
+           AND NOT EXISTS (SELECT 1 FROM fc_files WHERE code IN (${ph}))
+           AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code IN (${ph}))`,
+      )
+      .bind(...batch, ...batch, ...batch)
+      .run();
+  }
+}
+
 export async function releaseCode(db: D1Database, code: string): Promise<void> {
   await db.prepare('DELETE FROM fc_used_codes WHERE code = ?').bind(code).run();
 }

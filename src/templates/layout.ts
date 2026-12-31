@@ -1,5 +1,8 @@
 import { escapeHtml } from '../utils';
 import { STYLE } from './style';
+import { contentHash } from './hash';
+
+const STYLE_HASH = contentHash(STYLE);
 
 export const DEFAULT_DESCRIPTION =
   'FileCodeBox 临时文件分享：上传文件或文本，获取 4 位取件码，随时随地安全取件。';
@@ -28,7 +31,7 @@ export function layout(
   <link rel="icon" href="https://q1.qlogo.cn/g?b=qq&nk=2847495839&s=640">
   <link rel="preconnect" href="https://t.alcy.cc">
   <link rel="dns-prefetch" href="https://t.alcy.cc">
-  <style>${STYLE}</style>
+  <link rel="stylesheet" href="/static/style.css?v=${STYLE_HASH}">
   ${wallpaper ? `<style>body.bg-ready{background-image:url("${wallpaper}")}</style>` : ''}
 </head>
 <body>

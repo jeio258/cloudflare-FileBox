@@ -104,8 +104,12 @@ export async function resolveShare(
     ifRange?: string | null;
     continuation?: boolean;
     defer?: (task: Promise<unknown>) => void;
+    objPromise?: Promise<R2ObjectBody | null>;
   },
 ): Promise<ShareLookup> {
+  const discardPrefetch = () => {
+    void opts.objPromise?.then((o) => o?.body?.cancel()).catch(() => {});
+  };
   if (!code) throw new HttpError(422, MESSAGES.missingCode);
 
   const file = await getFileByCode(env.DB, code);
@@ -114,17 +118,22 @@ export async function resolveShare(
     return { status: 'notFound' };
   }
   if (opts.textOnly && !file.isText) {
+    discardPrefetch();
     await assertLookupAllowed(env, opts.clientIp);
     return { status: 'notFound' };
   }
 
   const limited = file.maxDownloads >= 0;
   if (opts.count && limited && file.downloadCount >= file.maxDownloads) {
+    discardPrefetch();
     return { status: 'maxExceeded', file };
   }
 
   const parsed = parseByteRange(opts.rangeHeader, file.size);
-  if (parsed === 'unsatisfiable') return { status: 'rangeNotSatisfiable', file };
+  if (parsed === 'unsatisfiable') {
+    discardPrefetch();
+    return { status: 'rangeNotSatisfiable', file };
+  }
 
   let range: ByteRange | undefined = parsed ?? undefined;
   const key = fileKey(code);
@@ -165,7 +174,10 @@ export async function resolveShare(
 
   let counted: boolean | null = null;
   if (!obj) {
-    const [fetched, result] = await Promise.all([getObj(range), countTask ?? Promise.resolve(null)]);
+    const [fetched, result] = await Promise.all([
+      range ? getObj(range) : (opts.objPromise ?? getObj()),
+      countTask ?? Promise.resolve(null),
+    ]);
     if (!fetched) return { status: 'notFound' };
     obj = fetched;
     counted = result;

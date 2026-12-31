@@ -97,7 +97,14 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
     cached(c, 86400, async () => {
       const code = pathParam(c, 'code');
       if (!isValidCode(code)) return c.text('Invalid code', 400);
-      if (!(await getFileByCode(c.env.DB, code))) return c.text('File not found', 404);
+      if (!(await getFileByCode(c.env.DB, code))) {
+        try {
+          await assertLookupAllowed(c.env, getClientIp(c.req.raw.headers));
+        } catch {
+          return c.text('Too Many Requests', 429);
+        }
+        return c.text('File not found', 404);
+      }
 
       const gif = generateQRCodeGIF(`${baseUrlOf(c)}/r/${code}`, 116);
       return new Response(gif as unknown as BodyInit, {
@@ -127,7 +134,14 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get('/api/thumb/:code', async (c) => {
     try {
       const obj = await readThumb(c.env, pathParam(c, 'code'));
-      if (!obj) return new Response('Not Found', { status: 404 });
+      if (!obj) {
+        try {
+          await assertLookupAllowed(c.env, getClientIp(c.req.raw.headers));
+        } catch {
+          return new Response('Too Many Requests', { status: 429 });
+        }
+        return new Response('Not Found', { status: 404 });
+      }
       return new Response(obj.body, {
         headers: { 'Content-Type': 'image/webp', 'Cache-Control': IMMUTABLE_CACHE, 'X-Content-Type-Options': 'nosniff' },
       });

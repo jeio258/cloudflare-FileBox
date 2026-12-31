@@ -8,6 +8,8 @@ import {
   MAX_THUMB_BYTES,
 } from '../utils';
 
+const KEEPALIVE_MAX_BYTES = 60 * 1024;
+
 const HOME_SCRIPT = `
     ${TRANSFER_JS}
     var CFG = window.__fcb || {};
@@ -466,9 +468,14 @@ const HOME_SCRIPT = `
           URL.revokeObjectURL(url);
           canvas.toBlob(function (blob) {
             if (!blob || blob.size > MAX_THUMB_BYTES) return resolve();
-            fetch('/api/thumb/' + encodeURIComponent(code), { method: 'POST', body: blob })
-              .catch(function () {})
-              .then(resolve);
+            var url = '/api/thumb/' + encodeURIComponent(code);
+            var init = { method: 'POST', body: blob };
+            if (blob.size <= ${KEEPALIVE_MAX_BYTES}) {
+              fetch(url, Object.assign({ keepalive: true }, init)).catch(function () {});
+              resolve();
+              return;
+            }
+            fetch(url, init).catch(function () {}).then(resolve);
           }, 'image/webp', 0.82);
         };
         img.onerror = function () { URL.revokeObjectURL(url); resolve(); };
