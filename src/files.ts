@@ -11,6 +11,7 @@ import {
   stripFilePrefix,
   stripThumbPrefix,
   thumbKey,
+  contentDisposition,
 } from './utils';
 import { allowRate } from './rate';
 import {
@@ -272,7 +273,7 @@ export function buildDownloadResponse(
 ): Response {
   const headers = new Headers({
     'Content-Type': file.mimeType || 'application/octet-stream',
-    'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+    'Content-Disposition': contentDisposition(file.filename),
     'X-Content-Type-Options': 'nosniff',
     'Accept-Ranges': 'bytes',
     ETag: obj.etag,

@@ -212,8 +212,7 @@ function recordMetric(kind: StorageKind, ms: number, ok: boolean, bytes?: number
 function scoreOf(kind: StorageKind): number {
   const m = metrics[kind];
   if (!m) return kind === 'oss' ? 0 : 1;
-  if (m.failures > 0) return 1_000_000 + m.failures * 5_000;
-  if (m.speed > 0) return -m.speed;
+  if (m.failures > 0 && Date.now() - m.at < 30_000) return 1_000_000 + m.failures * 5_000;
   return kind === 'oss' ? 0 : 1;
 }
 
@@ -320,7 +319,6 @@ export async function chooseStorage(env: Env): Promise<{ kind: StorageKind; stor
   const kinds = availableStorageKinds(env);
   if (kinds.length === 1) return { kind: kinds[0], store: storeForBackend(env, kinds[0]) };
   await loadMetrics(env);
-  if (Date.now() - lastProbeAt > PROBE_TTL_MS) void probeStorage(env).catch(() => {});
   const kind = kinds.slice().sort((a, b) => scoreOf(a) - scoreOf(b))[0];
   return { kind, store: storeForBackend(env, kind) };
 }

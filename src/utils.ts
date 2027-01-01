@@ -1,9 +1,9 @@
 export const CHUNK_SIZE = 8 * 1024 * 1024;
 export const CHUNK_THRESHOLD = 8 * 1024 * 1024;
-export const UPLOAD_CONCURRENCY = { slow: 1, mobile: 2, desktop: 3 } as const;
+export const UPLOAD_CONCURRENCY = { slow: 1, mobile: 3, desktop: 3 } as const;
 export const UPLOAD_LANES_MAX = 4;
-export const UPLOAD_SPEED_UP_BPS = 1.5 * 1024 * 1024;
-export const UPLOAD_SPEED_DOWN_BPS = 300 * 1024;
+export const UPLOAD_SPEED_UP_BPS = 900 * 1024;
+export const UPLOAD_SPEED_DOWN_BPS = 200 * 1024;
 export const UPLOAD_MAX_ATTEMPTS = { slow: 5, mobile: 4, desktop: 3 } as const;
 export const TRANSFER_RETRY_BASE_MS = 400;
 export const TRANSFER_PAINT_INTERVAL_MS = 200;
@@ -256,4 +256,9 @@ export function parseByteRange(header: string | null | undefined, size: number):
     end = Math.min(e, size - 1);
   }
   return { offset: start, length: end - start + 1 };
+}
+
+export function contentDisposition(filename: string): string {
+  const fallback = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_') || 'download';
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
 }

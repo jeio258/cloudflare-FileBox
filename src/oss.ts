@@ -4,6 +4,7 @@
  */
 
 import type { Env } from './types';
+import { contentDisposition } from './utils';
 
 export interface OssConfig {
   bucket: string;
@@ -223,10 +224,7 @@ export function createOssStore(cfg: OssConfig): OssStore {
     presignPut: (key, expiresSec = 3600) => presign(cfg, 'PUT', key, {}, expiresSec),
     presignGet: (key, filename?: string, expiresSec = 3600) => {
       const query: Record<string, string> = {};
-      if (filename) {
-        const ascii = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_') || 'download';
-        query['response-content-disposition'] = `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
-      }
+      if (filename) query['response-content-disposition'] = contentDisposition(filename);
       return presign(cfg, 'GET', key, query, expiresSec);
     },
     presignPart: (key, uploadId, partNumber, expiresSec = 3600) =>
