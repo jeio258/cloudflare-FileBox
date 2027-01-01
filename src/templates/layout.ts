@@ -1,8 +1,5 @@
 import { escapeHtml } from '../utils';
 import { STYLE } from './style';
-import { contentHash } from './hash';
-
-const STYLE_HASH = contentHash(STYLE);
 
 export const DEFAULT_DESCRIPTION =
   'Cloudflare FileBox：上传文件或文本，生成 5 位取件码，凭取件码下载。';
@@ -30,11 +27,8 @@ export function layout(
   <meta name="theme-color" content="#101012" media="(prefers-color-scheme: dark)">
   <title>${title}</title>
   <meta name="description" content="${escapeHtml(description)}">
-  <link rel="icon" href="https://q1.qlogo.cn/g?b=qq&nk=2847495839&s=640">
-  <link rel="preconnect" href="https://t.alcy.cc">
-  <link rel="dns-prefetch" href="https://t.alcy.cc">
-  <style>html,body{background-color:#f5f5f7}@media (prefers-color-scheme: dark){html,body{background-color:#101012}}</style>
-  <link rel="stylesheet" href="/static/style.css?v=${STYLE_HASH}">
+  <link rel="icon" href="https://q1.qlogo.cn/g?b=qq&nk=2847495839&s=100">
+  <style>${STYLE}</style>
   ${wallpaper ? `<style>body.bg-ready{background-image:url("${wallpaper}")}</style>` : ''}
 </head>
 <body>
@@ -44,6 +38,11 @@ export function layout(
   </div>
   <script>
   (function () {
+    var custom = ${wallpaper ? 'true' : 'false'};
+    var conn = navigator.connection || {};
+    var slow = conn.saveData || /(^|-)2g$|^3g$/.test(conn.effectiveType || '');
+    var narrow = window.matchMedia && window.matchMedia('(max-width: 640px)').matches;
+    if (!custom && (narrow || slow)) return;
     function paint() { document.body.classList.add('bg-ready'); }
     if ('requestIdleCallback' in window) requestIdleCallback(paint, { timeout: 2000 });
     else setTimeout(paint, 600);

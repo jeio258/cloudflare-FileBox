@@ -187,20 +187,50 @@ const HOME_SCRIPT = `
       });
     }
 
+    function netProfile() {
+      var c = navigator.connection || {};
+      var narrow = window.matchMedia && window.matchMedia('(max-width: 640px)').matches;
+      var mobile = narrow || /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent || '');
+      var slow = c.saveData || /(^|-)2g$|^3g$/.test(c.effectiveType || '');
+      return { mobile: mobile, slow: slow, start: slow ? 1 : mobile ? 2 : 3, max: 4 };
+    }
+
     function xhrRequest(method, url, body, headers, onProgress) {
       return new Promise(function (resolve, reject) {
         var xhr = new XMLHttpRequest();
+        var done = false;
+        var stallTimer = null;
+        function finish() {
+          if (done) return false;
+          done = true;
+          if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+          return true;
+        }
+        function touch() {
+          if (done) return;
+          if (stallTimer) clearTimeout(stallTimer);
+          stallTimer = setTimeout(function () {
+            if (!finish()) return;
+            try { xhr.abort(); } catch (e) {}
+            var err = new Error('上传停滞，正在重试');
+            err.network = true;
+            reject(err);
+          }, 30000);
+        }
         xhr.open(method, url, true);
-        xhr.timeout = 120000;
+        xhr.timeout = 300000;
         Object.keys(headers || {}).forEach(function (k) {
           if (headers[k]) xhr.setRequestHeader(k, headers[k]);
         });
-        if (onProgress && xhr.upload) {
+        if (xhr.upload) {
           xhr.upload.onprogress = function (e) {
-            if (e.lengthComputable) onProgress(e.loaded, e.total);
+            touch();
+            if (onProgress && e.lengthComputable) onProgress(e.loaded, e.total);
           };
         }
+        xhr.onprogress = touch;
         xhr.onload = function () {
+          if (!finish()) return;
           if (xhr.status >= 200 && xhr.status < 300) {
             resolve({ text: xhr.responseText, etag: xhr.getResponseHeader('ETag') || '' });
             return;
@@ -215,15 +245,24 @@ const HOME_SCRIPT = `
           reject(err);
         };
         xhr.onerror = function () {
+          if (!finish()) return;
           var err = new Error('上传网络错误');
           err.network = true;
           reject(err);
         };
         xhr.ontimeout = function () {
+          if (!finish()) return;
           var err = new Error('上传超时');
           err.network = true;
           reject(err);
         };
+        xhr.onabort = function () {
+          if (!finish()) return;
+          var err = new Error('上传已中断');
+          err.network = true;
+          reject(err);
+        };
+        touch();
         xhr.send(body);
       });
     }
@@ -242,20 +281,44 @@ const HOME_SCRIPT = `
       return run(0);
     }
 
-    function runPool(items, worker, concurrency) {
+    function runPool(items, sizeOf, worker, lanes) {
       var index = 0;
+      var active = 0;
+      var limit = lanes.start || 3;
+      var max = lanes.max || 4;
       var results = new Array(items.length);
-      function next() {
-        if (index >= items.length) return Promise.resolve();
-        var i = index++;
-        return Promise.resolve(worker(items[i], i)).then(function (value) {
-          results[i] = value;
-          return next();
-        });
-      }
-      var workers = [];
-      for (var i = 0; i < Math.min(concurrency || 3, items.length); i++) workers.push(next());
-      return Promise.all(workers).then(function () { return results; });
+      var settled = false;
+      return new Promise(function (resolve, reject) {
+        function pump() {
+          if (settled) return;
+          while (active < limit && index < items.length) {
+            (function (i) {
+              active += 1;
+              var started = Date.now();
+              Promise.resolve(worker(items[i], i)).then(function (value) {
+                active -= 1;
+                results[i] = value;
+                var ms = Date.now() - started;
+                var bytes = sizeOf(items[i]);
+                if (ms > 0 && bytes > 0) {
+                  var bps = bytes / (ms / 1000);
+                  if (bps >= 1.2 * 1048576 && limit < max) limit += 1;
+                  else if (bps < 120 * 1024 && limit > 1) limit -= 1;
+                }
+                pump();
+              }, function (err) {
+                settled = true;
+                reject(err);
+              });
+            })(index++);
+          }
+          if (index >= items.length && active === 0) {
+            settled = true;
+            resolve(results);
+          }
+        }
+        pump();
+      });
     }
 
     function thumbJobKey(file) {
@@ -307,6 +370,9 @@ const HOME_SCRIPT = `
 
     function uploadFile(file, params, customCode, onProgress) {
       var token = turnstileToken();
+      var profile = netProfile();
+      var attempts = profile.slow ? 4 : 3;
+      var lanes = { start: profile.start, max: profile.max };
       return jsonFetch('/api/uploads/plan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -327,7 +393,7 @@ const HOME_SCRIPT = `
         if (plan.storage === 'oss' && plan.mode === 'single') {
           chain = withRetry(function () {
             return xhrRequest('PUT', plan.uploadUrl, file, {}, onProgress);
-          }, 3);
+          }, attempts);
         } else if (plan.storage === 'oss' && plan.mode === 'multipart') {
           var parts = plan.parts || [];
           var total = plan.totalParts;
@@ -340,20 +406,23 @@ const HOME_SCRIPT = `
           };
           chain = runPool(parts, function (part) {
             var start = (part.partNumber - 1) * partSize;
+            return Math.min(file.size, start + partSize) - start;
+          }, function (part) {
+            var start = (part.partNumber - 1) * partSize;
             var blob = file.slice(start, Math.min(file.size, start + partSize));
             return withRetry(function () {
               return xhrRequest('PUT', part.url, blob, {}, function (l) {
                 loaded[part.partNumber - 1] = l;
                 report();
               });
-            }, 3).then(function (res) {
+            }, attempts).then(function (res) {
               var etag = (res.etag || '').replace(/^"|"$/g, '');
               if (!etag) throw new Error('分片缺少 ETag');
               loaded[part.partNumber - 1] = blob.size;
               report();
               return { partNumber: part.partNumber, etag: etag };
             });
-          }, 3).then(function (done) {
+          }, lanes).then(function (done) {
             completeBody = { parts: done };
           });
         } else {
@@ -367,6 +436,9 @@ const HOME_SCRIPT = `
           };
           chain = runPool(indices, function (idx) {
             var start = idx * plan.partSize;
+            return Math.min(file.size, start + plan.partSize) - start;
+          }, function (idx) {
+            var start = idx * plan.partSize;
             var blob = file.slice(start, Math.min(file.size, start + plan.partSize));
             return withRetry(function () {
               return xhrRequest('PUT', '/api/uploads/' + encodeURIComponent(uploadId) + '/parts/' + idx, blob, {
@@ -375,7 +447,7 @@ const HOME_SCRIPT = `
                 r2Loaded[idx] = l;
                 r2Report();
               });
-            }, 3).then(function (res) {
+            }, attempts).then(function (res) {
               var data = null;
               try { data = JSON.parse(res.text); } catch (e) {}
               var etag = data && data.etag ? String(data.etag).replace(/^"|"$/g, '') : '';
@@ -384,7 +456,7 @@ const HOME_SCRIPT = `
               r2Report();
               return { partNumber: idx + 1, etag: etag };
             });
-          }, 3).then(function (done) {
+          }, lanes).then(function (done) {
             completeBody = { parts: done };
           });
         }
