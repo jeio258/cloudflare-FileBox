@@ -8,10 +8,11 @@ import type {
   FileFilters,
   FileRecord,
   FileRow,
+  FileState,
   NewFile,
 } from './types';
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 const SCHEMA_KEY = 'schema_version';
 
 const toFile = (row: FileRow): FileRecord => ({
@@ -27,6 +28,7 @@ const toFile = (row: FileRow): FileRecord => ({
   clientIp: row.ip,
   isText: row.is_text === 1,
   hasThumb: row.has_thumb === 1,
+  storage: row.storage === 'oss' ? 'oss' : 'r2',
 });
 
 const toChunkTask = (row: ChunkTaskRow): ChunkTask => ({
@@ -43,6 +45,7 @@ const toChunkTask = (row: ChunkTaskRow): ChunkTask => ({
   updatedAt: row.updated_at,
   r2UploadId: row.r2_upload_id,
   completingAt: row.completing_at ?? 0,
+  storage: row.storage === 'oss' ? 'oss' : 'r2',
 });
 
 const toChunkPart = (row: ChunkPartRow): ChunkPart => ({ partIndex: row.part_index, etag: row.etag });
@@ -60,7 +63,8 @@ const SCHEMA_STATEMENTS = [
     created_at TEXT NOT NULL,
     ip TEXT DEFAULT '',
     is_text INTEGER DEFAULT 0,
-    has_thumb INTEGER DEFAULT 0
+    has_thumb INTEGER DEFAULT 0,
+    storage TEXT NOT NULL DEFAULT 'r2'
   )`,
   'CREATE INDEX IF NOT EXISTS idx_fc_code ON fc_files(code)',
   'CREATE INDEX IF NOT EXISTS idx_fc_expire ON fc_files(expire_at)',
@@ -91,7 +95,8 @@ const SCHEMA_STATEMENTS = [
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     r2_upload_id TEXT,
-    completing_at INTEGER NOT NULL DEFAULT 0
+    completing_at INTEGER NOT NULL DEFAULT 0,
+    storage TEXT NOT NULL DEFAULT 'r2'
   )`,
   `CREATE TABLE IF NOT EXISTS fc_chunk_parts (
     upload_id TEXT NOT NULL,
@@ -119,6 +124,8 @@ export async function initDB(db: D1Database): Promise<void> {
   await alter("ALTER TABLE fc_chunk_uploads ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''");
   await alter('ALTER TABLE fc_chunk_uploads ADD COLUMN r2_upload_id TEXT');
   await alter('ALTER TABLE fc_chunk_uploads ADD COLUMN completing_at INTEGER NOT NULL DEFAULT 0');
+  await alter("ALTER TABLE fc_files ADD COLUMN storage TEXT NOT NULL DEFAULT 'r2'");
+  await alter("ALTER TABLE fc_chunk_uploads ADD COLUMN storage TEXT NOT NULL DEFAULT 'r2'");
   const addedExpiresAt = await alter('ALTER TABLE fc_used_codes ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0');
   if (previousVersion < SCHEMA_VERSION || addedExpiresAt) {
     await db
@@ -202,7 +209,7 @@ export async function getFileById(db: D1Database, id: number): Promise<FileRecor
 export async function insertFile(db: D1Database, file: NewFile): Promise<void> {
   await db
     .prepare(
-      'INSERT INTO fc_files(code, filename, size, mime_type, expire_at, max_downloads, created_at, ip, is_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO fc_files(code, filename, size, mime_type, expire_at, max_downloads, created_at, ip, is_text, storage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
     .bind(
       file.code,
@@ -214,6 +221,7 @@ export async function insertFile(db: D1Database, file: NewFile): Promise<void> {
       new Date().toISOString(),
       file.clientIp ?? '',
       file.isText ? 1 : 0,
+      file.storage === 'oss' ? 'oss' : 'r2',
     )
     .run();
   invalidateStorageUsed();
@@ -317,17 +325,19 @@ export async function listExpiredFiles(db: D1Database): Promise<FileRecord[]> {
   return (rows.results ?? []).map(toFile);
 }
 
-export async function findFileStates(db: D1Database, codes: string[]): Promise<Map<string, boolean>> {
+export async function findFileStates(db: D1Database, codes: string[]): Promise<Map<string, FileState>> {
   const BATCH = 100;
-  const found = new Map<string, boolean>();
+  const found = new Map<string, FileState>();
   for (let i = 0; i < codes.length; i += BATCH) {
     const batch = codes.slice(i, i + BATCH);
     const placeholders = batch.map(() => '?').join(',');
     const rows = await db
-      .prepare(`SELECT code, has_thumb FROM fc_files WHERE code IN (${placeholders})`)
+      .prepare(`SELECT code, has_thumb, storage FROM fc_files WHERE code IN (${placeholders})`)
       .bind(...batch)
-      .all<{ code: string; has_thumb: number }>();
-    for (const row of rows.results ?? []) found.set(row.code, row.has_thumb === 1);
+      .all<{ code: string; has_thumb: number; storage: string }>();
+    for (const row of rows.results ?? []) {
+      found.set(row.code, { hasThumb: row.has_thumb === 1, storage: row.storage === 'oss' ? 'oss' : 'r2' });
+    }
   }
   return found;
 }
@@ -554,7 +564,7 @@ export async function setState(db: D1Database, key: string, value: string): Prom
 export async function insertChunkTask(db: D1Database, t: ChunkTask): Promise<void> {
   await db
     .prepare(
-      'INSERT INTO fc_chunk_uploads(upload_id, code, filename, size, total_chunks, mime_type, expire_at, max_downloads, client_ip, created_at, updated_at, r2_upload_id, completing_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO fc_chunk_uploads(upload_id, code, filename, size, total_chunks, mime_type, expire_at, max_downloads, client_ip, created_at, updated_at, r2_upload_id, completing_at, storage) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     )
     .bind(
       t.uploadId,
@@ -570,6 +580,7 @@ export async function insertChunkTask(db: D1Database, t: ChunkTask): Promise<voi
       t.updatedAt,
       t.r2UploadId,
       t.completingAt,
+      t.storage === 'oss' ? 'oss' : 'r2',
     )
     .run();
 }

@@ -11,7 +11,8 @@ import { registerPageRoutes } from './routes/pages';
 import { registerApiRoutes } from './routes/api';
 import { registerAdminRoutes } from './routes/admin';
 import compatApi from './routes/compat';
-import { withResponseHeaders } from './respond';
+import { deferTask, withResponseHeaders } from './respond';
+import { probeStorage } from './store';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { MESSAGES, publicMessage, statusOf } from './utils';
 import {
@@ -29,12 +30,13 @@ app.use('*', cors({ origin: 'self', allowMethods: ['GET', 'POST', 'PUT', 'PATCH'
 app.use('*', async (c, next) => {
   await next();
 
-  c.res = withResponseHeaders(c.res, { apiPath: c.req.path.startsWith('/api/') });
+  c.res = withResponseHeaders(c.res, { apiPath: c.req.path.startsWith('/api/'), env: c.env });
 });
 
 app.use('*', async (c, next) => {
   await ensureSchemaSafe(c.env.DB);
   await next();
+  void deferTask(c, probeStorage(c.env).catch(() => {}));
 });
 
 app.onError((err, c) => {
@@ -51,7 +53,7 @@ app.onError((err, c) => {
   const res = isApi
     ? c.json({ error: publicMessage(err, MESSAGES.internal) }, status)
     : c.html(errorPage(publicMessage(err, MESSAGES.operationFailed), '', ''), status);
-  return withResponseHeaders(res, { apiPath: isApi, varyOrigin: true });
+  return withResponseHeaders(res, { apiPath: isApi, varyOrigin: true, env: c.env });
 });
 
 registerStaticRoutes(app);

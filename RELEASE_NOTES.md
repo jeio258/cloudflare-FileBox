@@ -1,5 +1,15 @@
 # 更新日志
 
+## 1.4.0
+
+- 下载改为直接跳转下载链路、由浏览器原生下载，移除页面内并行分段与二次 Blob 保存。
+- 取件码输入框支持整段粘贴（粘贴到任意格自动分配到各格，移动端输入回退同样生效），支持自定义取件码部分粘贴。
+- 新增阿里云 OSS S3 兼容存储后端：`OSS_BUCKET`、`OSS_REGION`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` 四项齐备时与 R2 同时启用，默认端点 `https://<bucket>.oss-<region>.aliyuncs.com`，可选 `OSS_ENDPOINT` 覆盖；后台按探测延迟、错误率与实测传输速度自动选择较快后端，OSS 上传失败自动回退 R2，文件记录实际所在后端。
+- 新增预签名直传接口 `POST /api/upload/url`、`POST /api/upload/finalize`、`GET /api/upload/chunk/:upload_id/:index/url`、`POST /api/upload/chunk/:upload_id/:index/etag`；`/api/status` 保持原字段。
+- OSS 模式下非 Range 下载返回 302 到预签名直链，带 Range 仍经 Worker 流式返回；会话登记对象仍存放在 R2。
+- OSS 直传需要 Bucket CORS 与 RAM 子账号 OSS 权限。
+- 移除 `src/storage.ts`，新增 `src/oss.ts`、`src/store.ts`。
+
 ## 1.3.0
 
 - 取件码由 4 位改为 5 位：自动生成、连号分配与页面自定义输入统一为 5 位。

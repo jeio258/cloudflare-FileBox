@@ -1,36 +1,58 @@
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Env, FileFilters } from './types';
+import { ossConfigOf } from './oss';
 import { MESSAGES, getBaseUrl, publicMessage, statusOf } from './utils';
 import { errorPage } from './templates/pages';
 
 export type Ctx = Context<{ Bindings: Env }>;
 
-const CSP =
-  "default-src 'self'; " +
-  "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com https://challenges.cloudflare.com; " +
-  "connect-src 'self' https://cloudflareinsights.com https://challenges.cloudflare.com; " +
-  "frame-src https://challenges.cloudflare.com; " +
-  "style-src 'self' 'unsafe-inline'; " +
-  "img-src 'self' https://t.alcy.cc https://q1.qlogo.cn https: data: blob:; " +
-  "object-src 'none'; " +
-  "frame-ancestors 'none';";
+const CONNECT_SRC = "'self' https://cloudflareinsights.com https://challenges.cloudflare.com";
+
+function cspOf(env?: Env): string {
+  let connectSrc = CONNECT_SRC;
+  let imgSrc = "'self' https://t.alcy.cc https://q1.qlogo.cn https: data: blob:";
+  const cfg = env ? ossConfigOf(env) : null;
+  if (cfg) {
+    let origin = '';
+    try {
+      origin = new URL(cfg.endpoint).origin;
+    } catch {
+      origin = '';
+    }
+    if (origin) {
+      connectSrc += ' ' + origin;
+      imgSrc += ' ' + origin;
+    }
+  }
+  return (
+    "default-src 'self'; " +
+    "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com https://challenges.cloudflare.com; " +
+    `connect-src ${connectSrc}; ` +
+    "frame-src https://challenges.cloudflare.com; " +
+    "style-src 'self' 'unsafe-inline'; " +
+    `img-src ${imgSrc}; ` +
+    "object-src 'none'; " +
+    "frame-ancestors 'none';"
+  );
+}
 
 export const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
 
 const BASELINE_HEADERS: Record<string, string> = {
   'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy': CSP,
   'X-Content-Type-Options': 'nosniff',
 };
 
 export interface ResponseHeaderOptions {
   apiPath?: boolean;
   varyOrigin?: boolean;
+  env?: Env;
 }
 
 export function applyResponseHeaders(headers: Headers, opts: ResponseHeaderOptions = {}): void {
   for (const [k, v] of Object.entries(BASELINE_HEADERS)) headers.set(k, v);
+  headers.set('Content-Security-Policy', cspOf(opts.env));
   if (opts.varyOrigin) headers.set('Vary', 'Origin');
   if (opts.apiPath && !headers.has('Cache-Control')) headers.set('Cache-Control', 'no-store');
 }

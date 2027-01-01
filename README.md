@@ -1,20 +1,22 @@
 # Cloudflare FileBox
 
-文件与文本临时分享服务，运行在 Cloudflare Workers 或 Cloudflare Pages 上。文件内容存放在 R2，记录存放在 D1，不需要服务器。
+文件与文本临时分享服务，运行在 Cloudflare Workers 或 Cloudflare Pages 上。文件内容存放在 R2 或阿里云 OSS（S3 兼容端点），记录存放在 D1，不需要服务器。会话登记对象始终存放在 R2。
 
 本项目基于 [FileCodeBox](https://github.com/vastsa/FileCodeBox) 的使用方式重新实现，并保留对其 v2.1.0 接口的兼容。
 
 ## 功能
 
-- 文件上传：单文件上限可在后台调整，默认 300MB。超过 8MiB 的文件自动分片上传，中断后可续传。
+- 文件上传：单文件上限可在后台调整，默认 300MB。超过 8MiB 的文件自动分片上传，中断后可续传；OSS 模式下使用预签名直传与分片预签名直传。
 - 文本分享：最多 512KB，取件页直接显示内容。
 - 取件码：5 位数字，可自动生成或自定义；多文件上传时自动分配连号取件码。
-- 下载：支持断点续传。可设置下载次数上限，达到上限后不再提供下载。
+- 下载：点击下载按钮直接跳转下载链路，由浏览器原生下载；支持断点续传与下载次数上限；OSS 模式下非 Range 下载返回 302 到预签名直链，带 Range 仍经 Worker 流式返回。
+- 取件码输入：支持点击取件码复制、整段粘贴到任意格，以及自定义取件码的部分粘贴。
 - 有效期：按天、小时、分钟或下载次数设置，到期后自动清理。
 - 图片缩略图：浏览器端生成，取件页显示预览。
 - 管理后台：文件列表、筛选、排序、删除、清理过期文件、系统设置、修改密码。
 - 访问限制：上传每个 IP 每分钟 10 次，登录每个 IP 每分钟 5 次，取件码查询失败每个 IP 每分钟 5 次。全站存储总量可设上限。
 - 人机校验：可选接入 Cloudflare Turnstile。
+- 存储后端：R2 与阿里云 OSS 可同时启用，后台按最近探测延迟/成功率与传输结果自动选择较快后端；单个文件记录实际所在后端。OSS 需要 `OSS_BUCKET`、`OSS_REGION`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` 四项，默认端点 `https://<bucket>.oss-<region>.aliyuncs.com`，可用 `OSS_ENDPOINT` 覆盖。
 
 ## 部署
 
@@ -29,14 +31,23 @@ wrangler r2 bucket create filecodebox
 wrangler d1 create filecodebox-db
 ```
 
-2. 在 `wrangler.jsonc` 中填入 D1 的 `database_id`。
+2. 在 `wrangler.jsonc` 中填入 D1 的 `database_id`。使用 OSS 时还需创建 OSS Bucket 并配置 Bucket CORS，创建 RAM 子账号并授予该 Bucket 的 OSS 权限。
 3. 设置管理员密码：
 
 ```bash
 wrangler secret put ADMIN_PASSWORD
 ```
 
-4. 部署：
+4. 设置 OSS 环境变量（可选，四项齐备后与 R2 同时启用，后台自动选择）：
+
+```bash
+npx wrangler secret put OSS_BUCKET
+npx wrangler secret put OSS_REGION
+npx wrangler secret put OSS_ACCESS_KEY_ID
+npx wrangler secret put OSS_ACCESS_KEY_SECRET
+```
+
+5. 部署：
 
 ```bash
 npm install
@@ -74,6 +85,11 @@ npx wrangler pages project create cloudflare-filebox --production-branch master
 | `DB` | D1 | `filecodebox-db` |
 | `FILE_STORE` | R2 | `filecodebox` |
 | `ADMIN_PASSWORD` | Secret | 管理员密码 |
+| `OSS_BUCKET` | Secret | OSS Bucket 名称 |
+| `OSS_REGION` | Secret | OSS 地域，如 `cn-guangzhou` |
+| `OSS_ACCESS_KEY_ID` | Secret | RAM 子账号 AccessKey ID |
+| `OSS_ACCESS_KEY_SECRET` | Secret | RAM 子账号 AccessKey Secret |
+| `OSS_ENDPOINT` | Secret | 可选，默认 `https://<bucket>.oss-<region>.aliyuncs.com` |
 
 4. 部署：
 
@@ -106,6 +122,13 @@ Pages 没有定时任务，清理工作在请求处理过程中执行，每个�
 | `TURNSTILE_SITE_KEY` | 否 | Turnstile 站点键 |
 | `TURNSTILE_SECRET` | 否 | Turnstile 密钥 |
 | `ORPHAN_SESSION_GRACE_MS` | 否 | 未完成分片上传的保留时长，默认 6 小时 |
+| `OSS_BUCKET` | 条件必需 | OSS Bucket；与另三项齐备时启用 OSS |
+| `OSS_REGION` | 条件必需 | OSS 地域，如 `cn-guangzhou` |
+| `OSS_ACCESS_KEY_ID` | 条件必需 | RAM 子账号 AccessKey ID |
+| `OSS_ACCESS_KEY_SECRET` | 条件必需 | RAM 子账号 AccessKey Secret |
+| `OSS_ENDPOINT` | 否 | S3 兼容端点，默认 `https://<bucket>.oss-<region>.aliyuncs.com` |
+
+四项 OSS 必需变量齐备时同时启用 OSS 与 R2，后台自动选择较快/可用后端并支持上传失败自动回退；OSS 直传需要 Bucket CORS（暴露 `ETag`）与 RAM 子账号 OSS 权限；会话登记对象仍存放在 R2。
 
 管理员密码也可以在登录后通过 `POST /api/admin/password` 修改，修改后的密码保存在 D1。登录时两个密码任一匹配即可。
 
@@ -130,12 +153,16 @@ Pages 没有定时任务，清理工作在请求处理过程中执行，每个�
 |---|---|---|
 | POST | `/api/upload` | 上传文件，必须带 `Content-Length` |
 | POST | `/api/upload/text` | 上传文本，表单提交，成功后跳转到取件页 |
+| POST | `/api/upload/url` | 获取 OSS 预签名直传地址 |
+| POST | `/api/upload/finalize` | 登记预签名直传完成的文件 |
 | POST | `/api/upload/chunk/init` | 开始分片上传 |
 | PUT | `/api/upload/chunk/:upload_id/:index` | 上传单个分片，分片序号从 0 开始 |
+| GET | `/api/upload/chunk/:upload_id/:index/url` | 获取 OSS 分片预签名直传地址 |
+| POST | `/api/upload/chunk/:upload_id/:index/etag` | 提交 OSS 分片 ETag |
 | GET | `/api/upload/chunk/status/:upload_id` | 查询已上传的分片 |
 | POST | `/api/upload/chunk/complete/:upload_id` | 合并分片 |
 | POST | `/api/upload/chunk/abort/:upload_id` | 取消分片上传 |
-| GET | `/api/download/:code` | 下载文件，支持 `Range` |
+| GET | `/api/download/:code` | 下载文件，支持 `Range`；OSS 模式下非 Range 请求返回 302 到预签名直链 |
 | GET | `/api/text/:code` | 获取文本内容 |
 | GET | `/api/info/:code` | 文件信息 |
 | GET | `/api/codes/:count` | 分配连号取件码，`count` 为 1 到 20 |
@@ -161,7 +188,7 @@ curl -X POST "https://你的域名/api/share/text/" \
 curl "https://你的域名/api/share/select/?code=12345"
 
 # 下载
-curl "https://你的域名/api/share/download?code=12345" -O
+curl -L "https://你的域名/api/share/download?code=12345" -O
 
 # 登录，返回 token
 curl -X POST "https://你的域名/api/admin/login" \
@@ -188,7 +215,8 @@ src/
   upload.ts       上传
   files.ts        下载、取件、删除与清理
   db.ts           D1 读写
-  storage.ts      R2 读写
+  store.ts       存储门面（R2 / OSS 统一接口）与会话登记对象读写
+  oss.ts         阿里云 OSS S3 兼容客户端与 SigV4 预签名
   auth.ts         管理员登录与会话
   config.ts       运行配置
   expire.ts       有效期解析

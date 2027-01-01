@@ -5,11 +5,23 @@ import { readRequestBytes } from '../body';
 import { getFileByCode } from '../db';
 import { assertUploadAllowed } from '../auth';
 import { assertLookupAllowed, displayFilename, readThumb, resolveShare, saveThumb } from '../files';
-import { allocateCodeRun, chunkAbort, chunkComplete, chunkInit, chunkStatus, uploadText } from '../upload';
+import {
+  allocateCodeRun,
+  chunkAbort,
+  chunkComplete,
+  chunkInit,
+  chunkStatus,
+  finalizePresignedUpload,
+  issuePartUrl,
+  issueUploadUrl,
+  savePresignedPart,
+  uploadText,
+} from '../upload';
 import { enforceRateFor } from '../rate';
 import { MAX_THUMB_BYTES, MESSAGES, getClientIp, isValidCode, toInt } from '../utils';
 import { generateQRCodeGIF } from '../qr';
 import { cached } from '../cache';
+import { readObjectText } from '../store';
 import { html, json, text, baseUrlOf, codeOf, deferTask, isHead, pathParam, IMMUTABLE_CACHE } from '../respond';
 
 export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
@@ -22,11 +34,31 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
     }),
   );
 
+  app.post('/api/upload/url', json(async (c) => c.json(await issueUploadUrl(c.env, c.req.raw))));
+  app.post('/api/upload/finalize', json(async (c) => c.json(await finalizePresignedUpload(c.env, c.req.raw))));
+  app.get(
+    '/api/upload/chunk/:upload_id/:index/url',
+    json(async (c) => c.json(await issuePartUrl(c.env, pathParam(c, 'upload_id'), toInt(pathParam(c, 'index'), -1)))),
+  );
+  app.post(
+    '/api/upload/chunk/:upload_id/:index/etag',
+    json(async (c) =>
+      c.json(
+        await savePresignedPart(
+          c.env,
+          pathParam(c, 'upload_id'),
+          toInt(pathParam(c, 'index'), -1),
+          c.req.header('X-Part-Etag') ?? '',
+        ),
+      ),
+    ),
+  );
+
   app.post(
     '/api/upload/chunk/init',
     json(async (c) => {
       const r = await chunkInit(c.env, c.req.raw);
-      return c.json({ upload_id: r.uploadId, code: r.code, chunk_size: r.chunkSize, total_chunks: r.totalChunks });
+      return c.json({ upload_id: r.uploadId, code: r.code, chunk_size: r.chunkSize, total_chunks: r.totalChunks, storage: r.storage });
     }),
   );
   app.get(
@@ -39,6 +71,7 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
         chunk_size: r.chunkSize,
         total_chunks: r.totalChunks,
         received: r.received,
+        storage: r.storage,
       });
     }),
   );
@@ -71,7 +104,7 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
         await lookup.obj.body?.cancel().catch(() => {});
         return c.body(null, 200);
       }
-      return c.text(await lookup.obj.text());
+      return c.text(await readObjectText(lookup.obj));
     }),
   );
 

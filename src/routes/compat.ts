@@ -11,9 +11,10 @@ import {
   resolveShare,
 } from '../files';
 import { uploadFile, uploadText } from '../upload';
-import { MESSAGES, formatFileSize, getClientIp } from '../utils';
+import { MESSAGES, fileKey, formatFileSize, getClientIp } from '../utils';
 import { codeOf, compat, compatFail, compatOk, deferTask, fileFilters, type Ctx } from '../respond';
 import { purgeEdge } from '../cache';
+import { readObjectText, storeForBackend } from '../store';
 
 type CompatHandler = (c: Ctx) => Response | Promise<Response>;
 type CompatMethod = 'get' | 'post' | 'delete' | 'patch';
@@ -72,7 +73,7 @@ async function selectHandler(c: Ctx, count: boolean): Promise<Response> {
 
   const { file, obj } = lookup;
   let text: string | undefined;
-  if (count && file.isText) text = await obj.text();
+  if (count && file.isText) text = await readObjectText(obj);
   else await obj.body?.cancel().catch(() => {});
   return compatOk(c, {
     code: file.code,
@@ -101,6 +102,13 @@ register(api, 'get', '/share/download', compat(async (c) => {
   if (lookup.status === 'rangeNotSatisfiable') return rangeNotSatisfiableResponse(lookup.file.size);
   if (lookup.status === 'notFound') return compatFail(c, 404, MESSAGES.notFound);
   if (lookup.status === 'maxExceeded') return compatFail(c, 403, MESSAGES.maxExceeded);
+  if (!isHead && !lookup.range) {
+    const store = storeForBackend(c.env, lookup.file.storage);
+    if (store.kind === 'oss') {
+      const direct = await store.presignGet(fileKey(lookup.file.code));
+      if (direct) return new Response(null, { status: 302, headers: { Location: direct, 'Cache-Control': 'no-store' } });
+    }
+  }
   return buildDownloadResponse(lookup.file, lookup.obj, isHead, lookup.range);
 }), { head: true });
 

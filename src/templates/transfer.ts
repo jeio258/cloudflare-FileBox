@@ -1,6 +1,4 @@
 import {
-  DOWNLOAD_CONCURRENCY,
-  TRANSFER_MAX_ATTEMPTS,
   TRANSFER_PAINT_INTERVAL_MS,
   TRANSFER_STALL_MS,
   TRANSFER_RETRY_BASE_MS,
@@ -34,7 +32,6 @@ export const TRANSFER_JS = `
       };
     }
 
-    var TRANSFER_MAX_ATTEMPTS = ${TRANSFER_MAX_ATTEMPTS};
     var UPLOAD_LANES_MAX = ${UPLOAD_LANES_MAX};
     var UPLOAD_SPEED_UP_BPS = ${UPLOAD_SPEED_UP_BPS};
     var UPLOAD_SPEED_DOWN_BPS = ${UPLOAD_SPEED_DOWN_BPS};
@@ -54,9 +51,6 @@ export const TRANSFER_JS = `
     }
     function uploadMaxAttempts(net) {
       return net.saveData || net.slow ? ${UPLOAD_MAX_ATTEMPTS.slow} : (net.mobile ? ${UPLOAD_MAX_ATTEMPTS.mobile} : ${UPLOAD_MAX_ATTEMPTS.desktop});
-    }
-    function downloadConcurrency(net) {
-      return net.slow ? ${DOWNLOAD_CONCURRENCY.slow} : (net.mobile ? ${DOWNLOAD_CONCURRENCY.mobile} : ${DOWNLOAD_CONCURRENCY.desktop});
     }
     function transferRetryDelay(attempt) {
       return attempt * ${TRANSFER_RETRY_BASE_MS};

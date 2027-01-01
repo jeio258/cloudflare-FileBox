@@ -5,12 +5,6 @@ import {
   CODE_LENGTH,
   CHUNK_SIZE,
   DEFAULT_EXPIRE_DAYS,
-  DOWNLOAD_PARALLEL_CHUNK,
-  DOWNLOAD_PARALLEL_MOBILE_CHUNK,
-  DOWNLOAD_PARALLEL_MOBILE_MAX,
-  DOWNLOAD_PARALLEL_MOBILE_MIN,
-  DOWNLOAD_PARALLEL_MAX,
-  DOWNLOAD_PARALLEL_MIN,
   MAX_CONFIG_EXPIRE_DAYS,
   MAX_TEXT_BYTES,
   escapeHtml,
@@ -20,13 +14,10 @@ import { layout } from './layout';
 import { CODE_GROUPS_SCRIPT } from './home-script';
 import { HOME_JS_MIN } from './home-script.min';
 import { contentHash } from './hash';
-import { TRANSFER_JS } from './transfer';
 
 const card = (inner: string) => `<div class="card">${inner}</div>`;
 
 const HOME_JS_HASH = contentHash(HOME_JS_MIN);
-
-const inlineJson = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c');
 
 function pageNav(): string {
   return `<a href="/?send=1">发件</a>
@@ -85,7 +76,7 @@ function codeBoxes(o: {
   const boxes = Array.from({ length: CODE_LENGTH }, (_, i) => i + 1)
     .map(
       (n) =>
-        `        <input class="code-box" type="text" maxlength="1" inputmode="numeric" pattern="[0-9]" autocomplete="off"${
+        `        <input class="code-box" type="text" maxlength="${CODE_LENGTH}" inputmode="numeric" pattern="[0-9]" autocomplete="off"${
           o.autofocus && n === 1 ? ' autofocus' : ''
         } aria-label="${aria}第 ${n} 位">`,
     )
@@ -326,192 +317,7 @@ export function filePage(
           ${file.hasThumb ? `<img class="thumb" src="/api/thumb/${file.code}" alt="预览" loading="lazy">` : fileIconSvg()}
           <a id="dlBtn" href="/api/download/${file.code}" class="btn btn-primary btn-auto">下载文件</a>
         </div>
-        <div class="upload-progress" id="dlProgress"><div class="upload-progress-bar" id="dlBar"></div></div>
-        <div class="upload-status" id="dlStatus"></div>
-        ${fileMeta(file)}
-        <script>
-        ${TRANSFER_JS}
-        (function () {
-          var btn = document.getElementById('dlBtn');
-          if (!btn || !window.fetch || !window.ReadableStream) return;
-          var SIZE = ${inlineJson(file.size)};
-          var NAME = ${inlineJson(file.filename)};
-          var TYPE = ${inlineJson(file.mimeType || '')};
-          var MIN = ${DOWNLOAD_PARALLEL_MIN};
-          var MAX = ${DOWNLOAD_PARALLEL_MAX};
-          var CHUNK = ${DOWNLOAD_PARALLEL_CHUNK};
-          if (${inlineJson(file.maxDownloads)} >= 0) return;
-          var net = transferNetwork();
-          if (net.saveData) return;
-          if (net.mobile) {
-            MIN = ${DOWNLOAD_PARALLEL_MOBILE_MIN};
-            CHUNK = ${DOWNLOAD_PARALLEL_MOBILE_CHUNK};
-            MAX = ${DOWNLOAD_PARALLEL_MOBILE_MAX};
-          }
-          if (SIZE <= MIN) return;
-          if (SIZE > MAX) return;
-          var CONCURRENCY = downloadConcurrency(net);
-          var wrap = document.getElementById('dlProgress');
-          var bar = document.getElementById('dlBar');
-          var status = document.getElementById('dlStatus');
-          var meter = speedMeter();
-          var lastPaint = -1000;
-          var total = 0;
-          var segCount = Math.ceil(SIZE / CHUNK);
-          var segLoaded = [];
-          for (var i = 0; i < segCount; i++) segLoaded.push(0);
-          var segs = new Array(segCount);
-
-          function paint(done, note) {
-            var now = window.performance ? performance.now() : Date.now();
-            if (!done && now - lastPaint < 120) return;
-            lastPaint = now;
-            var pct = SIZE ? Math.min(100, Math.round((total / SIZE) * 100)) : 0;
-            bar.style.width = done ? '100%' : pct + '%';
-            if (done) { status.textContent = note || ('下载完成 · ' + fmtBytes(total)); return; }
-            var sp = meter(total);
-            status.textContent = pct + '% · ' + fmtBytes(total) + ' / ' + fmtBytes(SIZE) + (sp ? ' · ' + sp : '');
-          }
-          function reset() { btn.removeAttribute('aria-busy'); btn.style.pointerEvents = ''; }
-          function fallback(note) {
-            reset();
-            status.textContent = note;
-            window.location.href = btn.getAttribute('href') + '?cont=1';
-          }
-
-          function loadSegment(idx, onHeaders, signal) {
-            var start = idx * CHUNK;
-            var end = Math.min(SIZE, start + CHUNK) - 1;
-            var attempt = 0;
-            var started = false;
-            function notifyHeaders() { if (!started) { started = true; if (onHeaders) onHeaders(); } }
-            function once() {
-              if (attempt > 0) { total -= segLoaded[idx]; segLoaded[idx] = 0; }
-              return fetch(btn.getAttribute('href') + (attempt > 0 ? '?cont=1' : ''), {
-                credentials: 'same-origin',
-                signal: signal,
-                headers: { Range: 'bytes=' + start + '-' + end }
-              }).then(function (res) {
-                notifyHeaders();
-                if (res.status !== 206) throw new Error('HTTP ' + res.status);
-                var reader = res.body.getReader();
-                var parts = [];
-                var got = 0;
-                var idle;
-                function stalled() {
-                  return new Promise(function (_, no) {
-                    idle = setTimeout(function () { reader.cancel().catch(function () {}); no(new Error('下载停滞')); }, TRANSFER_STALL_MS);
-                  });
-                }
-                function pump() {
-                  return Promise.race([reader.read(), stalled()]).then(function (r) {
-                    clearTimeout(idle);
-                    if (r.done) {
-                      var out = new Uint8Array(got);
-                      var off = 0;
-                      for (var k = 0; k < parts.length; k++) { out.set(parts[k], off); off += parts[k].length; }
-                      return out;
-                    }
-                    parts.push(r.value);
-                    got += r.value.length;
-                    total += r.value.length;
-                    segLoaded[idx] = got;
-                    paint(false);
-                    return pump();
-                  });
-                }
-                return pump();
-              }).catch(function (err) {
-                if (signal && signal.aborted) throw err;
-                attempt += 1;
-                if (attempt < TRANSFER_MAX_ATTEMPTS) {
-                  return new Promise(function (r) { setTimeout(r, transferRetryDelay(attempt)); }).then(once);
-                }
-                throw err;
-              });
-            }
-            return once();
-          }
-
-          btn.addEventListener('click', function (e) {
-            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-            e.preventDefault();
-            if (btn.getAttribute('aria-busy')) return;
-            btn.setAttribute('aria-busy', 'true');
-            btn.style.pointerEvents = 'none';
-            wrap.style.display = 'block';
-            status.style.display = 'block';
-            bar.style.width = '0';
-            total = 0;
-            for (var j = 0; j < segCount; j++) segLoaded[j] = 0;
-            meter = speedMeter();
-            paint(false);
-
-            var ctrl = new AbortController();
-            var next = 1;
-            var failed = false;
-            var fellBack = false;
-            var counted = false;
-            var firstReady;
-            var startGate = new Promise(function (resolve) { firstReady = resolve; });
-            function onFirstHeaders() { counted = true; firstReady(); }
-            function doFallback() {
-              if (fellBack) return;
-              fellBack = true;
-              ctrl.abort();
-              if (counted) {
-                reset();
-                status.textContent = '并行下载中断，请点击重试';
-                return;
-              }
-              fallback('并行下载失败，已切换为原生下载');
-            }
-            function runWorker() {
-              if (failed || next >= segCount) return Promise.resolve();
-              var idx = next++;
-              return loadSegment(idx, null, ctrl.signal).then(function (buf) {
-                segs[idx] = buf;
-                return runWorker();
-              }, function (err) {
-                failed = true;
-                throw err;
-              });
-            }
-
-            var first = loadSegment(0, onFirstHeaders, ctrl.signal).then(function (buf) {
-              segs[0] = buf;
-              onFirstHeaders();
-              return buf;
-            }, function (err) {
-              failed = true;
-              firstReady();
-              throw err;
-            });
-
-            var rest = startGate.then(function () {
-              if (failed) return [];
-              var list = [];
-              var lanes = Math.max(1, CONCURRENCY - 1);
-              for (var w = 0; w < lanes; w++) list.push(runWorker());
-              return Promise.all(list);
-            });
-
-            Promise.all([first, rest]).then(function () {
-              paint(true, '下载完成 · ' + fmtBytes(SIZE));
-              var blob = new Blob(segs, TYPE ? { type: TYPE } : undefined);
-              var url = URL.createObjectURL(blob);
-              var a = document.createElement('a');
-              a.href = url;
-              a.download = NAME;
-              document.body.appendChild(a);
-              a.click();
-              a.remove();
-              setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
-              reset();
-            }).catch(function () { doFallback(); });
-          });
-        })();
-        </script>`;
+        ${fileMeta(file)}`;
   return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl, '凭取件码下载文件或查看文本。');
 }
 

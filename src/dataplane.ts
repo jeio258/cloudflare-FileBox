@@ -7,6 +7,7 @@ import {
   resolveShare,
 } from './files';
 import { chunkPut, uploadFile } from './upload';
+import { storeForBackend } from './store';
 import { MESSAGES, fileKey, getClientIp, publicMessage, statusOf } from './utils';
 import {
   deferTask,
@@ -16,8 +17,8 @@ import {
 } from './respond';
 import { errorPage } from './templates/pages';
 
-function withBaseline(res: Response): Response {
-  return withResponseHeaders(res, { apiPath: true, varyOrigin: true });
+function withBaseline(res: Response, env: Env): Response {
+  return withResponseHeaders(res, { apiPath: true, varyOrigin: true, env });
 }
 
 export function matchDownloadCode(url: URL): string | null {
@@ -51,10 +52,10 @@ export function matchChunkPut(url: URL): { uploadId: string; index: number } | n
 export async function handleUploadDataPlane(request: Request, env: Env): Promise<Response> {
   try {
     await ensureSchemaSafe(env.DB);
-    return withBaseline(jsonResponse(await uploadFile(env, request)));
+    return withBaseline(jsonResponse(await uploadFile(env, request)), env);
   } catch (e) {
     const status = statusOf(e, 500);
-    return withBaseline(jsonResponse({ error: publicMessage(e, MESSAGES.internal) }, status));
+    return withBaseline(jsonResponse({ error: publicMessage(e, MESSAGES.internal) }, status), env);
   }
 }
 
@@ -66,10 +67,10 @@ export async function handleChunkPutDataPlane(
 ): Promise<Response> {
   try {
     await ensureSchemaSafe(env.DB);
-    return withBaseline(jsonResponse(await chunkPut(env, request, uploadId, index)));
+    return withBaseline(jsonResponse(await chunkPut(env, request, uploadId, index)), env);
   } catch (e) {
     const status = statusOf(e, 500);
-    return withBaseline(jsonResponse({ error: publicMessage(e, MESSAGES.internal) }, status));
+    return withBaseline(jsonResponse({ error: publicMessage(e, MESSAGES.internal) }, status), env);
   }
 }
 
@@ -84,11 +85,7 @@ export async function handleDownloadDataPlane(
   try {
     await ensureSchemaSafe(env.DB);
 
-    const objPromise = request.headers.get('range')
-      ? undefined
-      : env.FILE_STORE.get(fileKey(code)).catch(() => null);
     const lookup = await resolveShare(env, code, {
-      objPromise,
       count: true,
       isHead,
       clientIp: getClientIp(request.headers),
@@ -101,7 +98,7 @@ export async function handleDownloadDataPlane(
     });
 
     if (lookup.status === 'rangeNotSatisfiable') {
-      return withBaseline(rangeNotSatisfiableResponse(lookup.file.size));
+      return withBaseline(rangeNotSatisfiableResponse(lookup.file.size), env);
     }
 
     if (lookup.status === 'notFound' || lookup.status === 'maxExceeded') {
@@ -109,14 +106,21 @@ export async function handleDownloadDataPlane(
         .then((c) => c.wallpaperUrl)
         .catch(() => '');
       if (lookup.status === 'notFound') {
-        return withBaseline(htmlResponse(errorPage(MESSAGES.notFound, '该文件可能已被清理', wallpaperUrl), 404));
+        return withBaseline(htmlResponse(errorPage(MESSAGES.notFound, '该文件可能已被清理', wallpaperUrl), 404), env);
       }
-      return withBaseline(htmlResponse(errorPage(MESSAGES.maxExceeded, '该文件的下载次数已用完', wallpaperUrl), 403));
+      return withBaseline(htmlResponse(errorPage(MESSAGES.maxExceeded, '该文件的下载次数已用完', wallpaperUrl), 403), env);
     }
 
-    return withBaseline(buildDownloadResponse(lookup.file, lookup.obj, isHead, lookup.range));
+    if (!isHead && !lookup.range) {
+      const store = storeForBackend(env, lookup.file.storage);
+      if (store.kind === 'oss') {
+        const direct = await store.presignGet(fileKey(code));
+        if (direct) return withBaseline(new Response(null, { status: 302, headers: { Location: direct, 'Cache-Control': 'no-store' } }), env);
+      }
+    }
+    return withBaseline(buildDownloadResponse(lookup.file, lookup.obj, isHead, lookup.range), env);
   } catch (e) {
     const status = statusOf(e, 500);
-    return withBaseline(htmlResponse(errorPage(publicMessage(e, '操作失败'), ''), status));
+    return withBaseline(htmlResponse(errorPage(publicMessage(e, '操作失败'), ''), status), env);
   }
 }

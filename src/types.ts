@@ -1,3 +1,5 @@
+export type StorageKind = 'r2' | 'oss';
+
 export interface FileRow {
   id: number;
   code: string;
@@ -11,6 +13,7 @@ export interface FileRow {
   ip: string;
   is_text: number;
   has_thumb: number;
+  storage: string;
 }
 
 export interface ChunkTaskRow {
@@ -27,6 +30,12 @@ export interface ChunkTaskRow {
   updated_at: string;
   r2_upload_id: string | null;
   completing_at: number;
+  storage: string;
+}
+
+export interface FileState {
+  hasThumb: boolean;
+  storage: StorageKind;
 }
 
 export interface ChunkPartRow {
@@ -48,6 +57,7 @@ export interface FileRecord {
   clientIp: string;
   isText: boolean;
   hasThumb: boolean;
+  storage: StorageKind;
 }
 
 export interface ChunkTask {
@@ -64,6 +74,7 @@ export interface ChunkTask {
   updatedAt: string;
   r2UploadId: string | null;
   completingAt: number;
+  storage: StorageKind;
 }
 
 export interface ChunkPart {
@@ -80,6 +91,7 @@ export interface NewFile {
   maxDownloads: number;
   isText?: boolean;
   clientIp?: string;
+  storage?: StorageKind;
 }
 
 export interface Env {
@@ -89,6 +101,11 @@ export interface Env {
   ORPHAN_SESSION_GRACE_MS?: string;
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET?: string;
+  OSS_BUCKET?: string;
+  OSS_REGION?: string;
+  OSS_ACCESS_KEY_ID?: string;
+  OSS_ACCESS_KEY_SECRET?: string;
+  OSS_ENDPOINT?: string;
 }
 
 export interface RuntimeConfig {

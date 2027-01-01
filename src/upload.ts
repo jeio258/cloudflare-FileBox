@@ -1,4 +1,4 @@
-import type { ChunkTask, Env, NewFile, RuntimeConfig } from './types';
+import type { ChunkTask, Env, NewFile, RuntimeConfig, StorageKind } from './types';
 import { getConfig } from './config';
 import { readExpireInput, resolveExpire } from './expire';
 import { assertUploadAllowed } from './auth';
@@ -22,17 +22,15 @@ import {
   takeStaleChunkTasks,
 } from './db';
 import {
-  abortMultipartSession,
-  completeMultipartSession,
-  createMultipartSession,
+  availableStorageKinds,
+  chooseStorage,
   getSessionRecord,
   listSessionRecords,
-  putFileObject,
   putSessionRecord,
-  removeObject,
+  recordTransferResult,
   removeSessionRecord,
-  uploadMultipartPart,
-} from './storage';
+  storeForBackend,
+} from './store';
 import {
   CHUNK_SIZE,
   CHUNK_STALE_MS,
@@ -76,6 +74,7 @@ export interface ChunkInitResult {
   code: string;
   chunkSize: number;
   totalChunks: number;
+  storage: StorageKind;
 }
 
 export interface ChunkStatusResult {
@@ -84,6 +83,7 @@ export interface ChunkStatusResult {
   chunkSize: number;
   totalChunks: number;
   received: number[];
+  storage: StorageKind;
 }
 
 const queryOf = (request: Request): Record<string, string> =>
@@ -166,7 +166,20 @@ async function authorizeUpload(
   }
 }
 
-type FileMeta = Omit<NewFile, 'code' | 'size'>;
+type FileMeta = Omit<NewFile, 'code' | 'size'> & { storage: StorageKind };
+
+function normalizeBackend(v: unknown): StorageKind | null {
+  return v === 'r2' || v === 'oss' ? v : null;
+}
+
+async function selectUploadStore(env: Env, requested?: unknown): Promise<{ kind: StorageKind; store: ReturnType<typeof storeForBackend> }> {
+  const kind = normalizeBackend(requested);
+  if (kind && availableStorageKinds(env).includes(kind)) {
+    return { kind, store: storeForBackend(env, kind) };
+  }
+  const selected = await chooseStorage(env);
+  return { kind: selected.kind, store: selected.store };
+}
 
 async function finalizeUpload(
   env: Env,
@@ -189,7 +202,7 @@ async function finalizeUpload(
     }
     if (w.status === 'fulfilled' || i.status === 'fulfilled') {
       try {
-        if (!(await codeInUse(env.DB, code))) await removeObject(env.FILE_STORE, fileKey(code));
+        if (!(await codeInUse(env.DB, code))) await storeForBackend(env, meta.storage).delete([fileKey(code)]);
       } catch {
       }
     }
@@ -203,7 +216,7 @@ async function finalizeUpload(
     return size;
   } catch (e) {
     try {
-      if (!(await codeInUse(env.DB, code))) await removeObject(env.FILE_STORE, fileKey(code));
+      if (!(await codeInUse(env.DB, code))) await storeForBackend(env, meta.storage).delete([fileKey(code)]);
     } catch {
     }
     await releaseCodeIfUnused(env.DB, code).catch(() => {});
@@ -212,6 +225,7 @@ async function finalizeUpload(
 }
 
 export async function uploadFile(env: Env, request: Request): Promise<UploadResult> {
+  const startedAt = Date.now();
   const declared = contentLengthOf(request.headers);
   if (declared === null) throw new HttpError(411, MESSAGES.contentLengthRequired);
   if (declared === 0) throw new HttpError(422, MESSAGES.bodyRequired);
@@ -236,6 +250,7 @@ export async function uploadFile(env: Env, request: Request): Promise<UploadResu
   const expire = resolveExpire(readExpireInput(query), config);
   const key = fileKey(code);
   const r2Meta = { contentType: mimeType, filename };
+  const selected = await selectUploadStore(env, query['storage']);
 
   const size = await finalizeUpload(
     env,
@@ -246,18 +261,19 @@ export async function uploadFile(env: Env, request: Request): Promise<UploadResu
       expireAt: expire.expireAt,
       maxDownloads: expire.maxDownloads,
       clientIp,
+      storage: selected.kind,
     },
     async () => {
       const body = buffered ? await bodyPromise! : request.body;
       if (!body || (buffered && (body as ArrayBuffer).byteLength === 0)) {
         throw new HttpError(422, MESSAGES.bodyRequired);
       }
-      const obj = await putFileObject(env.FILE_STORE, key, body, r2Meta);
-      if (!obj) throw new Error('R2 put failed');
-      return obj.size;
+      return (await selected.store.put(key, body, r2Meta)).size;
     },
     declared,
   );
+  recordTransferResult(selected.kind, true, size, Date.now() - startedAt);
+  if (query['fallback'] === 'oss') recordTransferResult('oss', false);
   return { code, filename, size };
 }
 
@@ -306,6 +322,7 @@ export async function uploadText(env: Env, request: Request): Promise<TextResult
   });
   const expire = resolveExpire(readExpireInput(fields), config);
   const title = summarize(text);
+  const selected = await chooseStorage(env);
 
   const sizeWritten = await finalizeUpload(
     env,
@@ -317,9 +334,10 @@ export async function uploadText(env: Env, request: Request): Promise<TextResult
       maxDownloads: expire.maxDownloads,
       isText: true,
       clientIp,
+      storage: selected.kind,
     },
     async () => {
-      await putFileObject(env.FILE_STORE, fileKey(code), text, { contentType: 'text/plain', filename: title });
+      await selected.store.put(fileKey(code), text, { contentType: 'text/plain', filename: title });
       return size;
     },
     size,
@@ -362,6 +380,7 @@ export async function chunkInit(env: Env, request: Request): Promise<ChunkInitRe
     reserved,
   });
   const expire = resolveExpire(readExpireInput(body), config);
+  const selected = await selectUploadStore(env, body.storage);
   const now = new Date().toISOString();
   const task: ChunkTask = {
     uploadId: crypto.randomUUID(),
@@ -377,24 +396,25 @@ export async function chunkInit(env: Env, request: Request): Promise<ChunkInitRe
     updatedAt: now,
     r2UploadId: null,
     completingAt: 0,
+    storage: selected.kind,
   };
 
   const key = fileKey(code);
   let r2UploadId: string | null = null;
   try {
-    r2UploadId = await createMultipartSession(env.FILE_STORE, key, {
+    r2UploadId = await selected.store.initMultipart(key, {
       contentType: task.mimeType,
       filename: task.filename,
     });
-    await putSessionRecord(env.FILE_STORE, task.uploadId, { r2UploadId, key, code });
+    await putSessionRecord(env, task.uploadId, { r2UploadId, key, code, backend: selected.kind });
     await insertChunkTask(env.DB, { ...task, r2UploadId });
   } catch (e) {
     if (r2UploadId) await abortSessionAndRecord(env, task.uploadId, key, r2UploadId);
-    else await removeSessionRecord(env.FILE_STORE, task.uploadId);
+    else await removeSessionRecord(env, task.uploadId);
     await releaseCodeIfUnused(env.DB, code).catch(() => {});
     throw e;
   }
-  return { uploadId: task.uploadId, code, chunkSize: CHUNK_SIZE, totalChunks };
+  return { uploadId: task.uploadId, code, chunkSize: CHUNK_SIZE, totalChunks, storage: selected.kind };
 }
 
 async function requireSession(env: Env, uploadId: string): Promise<{ task: ChunkTask; r2UploadId: string }> {
@@ -461,7 +481,7 @@ export async function chunkPut(
 
   let etag: string;
   try {
-    etag = await uploadMultipartPart(env.FILE_STORE, fileKey(task.code), r2UploadId, index + 1, body);
+    etag = await storeForBackend(env, task.storage).uploadPart(fileKey(task.code), r2UploadId, index + 1, body);
   } catch (e) {
     if (isMultipartGoneError(e)) {
       forgetChunkTask(uploadId);
@@ -483,6 +503,7 @@ export async function chunkStatus(env: Env, uploadId: string): Promise<ChunkStat
     chunkSize: CHUNK_SIZE,
     totalChunks: task.totalChunks,
     received: parts.map((p) => p.partIndex).filter((i) => i >= 0 && i < task.totalChunks),
+    storage: task.storage,
   };
 }
 
@@ -503,7 +524,7 @@ export async function chunkComplete(env: Env, uploadId: string): Promise<UploadR
   }
 
   try {
-    const obj = await completeMultipartSession(env.FILE_STORE, key, r2UploadId, parts);
+    const obj = await storeForBackend(env, task.storage).completeMultipart(key, r2UploadId, parts);
     if (obj.size !== task.size) {
       throw new HttpError(409, MESSAGES.chunkSizeMismatch(obj.size, task.size));
     }
@@ -515,10 +536,11 @@ export async function chunkComplete(env: Env, uploadId: string): Promise<UploadR
       expireAt: task.expireAt,
       maxDownloads: task.maxDownloads,
       clientIp: task.clientIp,
+      storage: task.storage,
     });
 
     forgetChunkTask(task.uploadId);
-    await removeSessionRecord(env.FILE_STORE, task.uploadId);
+    await removeSessionRecord(env, task.uploadId);
     await dropChunkRecords(env.DB, task.uploadId, task.code, false).catch((e) =>
       console.error(JSON.stringify({ event: 'chunk_purge_failed', uploadId: task.uploadId, error: String(e) })),
     );
@@ -548,16 +570,17 @@ async function abortSessionAndRecord(
   uploadId: string,
   key: string,
   r2UploadId: string,
+  backend: 'r2' | 'oss' = 'r2',
 ): Promise<boolean> {
   try {
-    await abortMultipartSession(env.FILE_STORE, key, r2UploadId);
+    await storeForBackend(env, backend).abortMultipart(key, r2UploadId);
   } catch (e) {
     if (!isMultipartGoneError(e)) {
       console.error(JSON.stringify({ event: 'chunk_abort_failed', uploadId, error: String(e) }));
       return false;
     }
   }
-  await removeSessionRecord(env.FILE_STORE, uploadId).catch((e) =>
+  await removeSessionRecord(env, uploadId).catch((e) =>
     console.error(JSON.stringify({ event: 'chunk_session_remove_failed', uploadId, error: String(e) })),
   );
   return true;
@@ -572,9 +595,9 @@ interface PurgeOptions {
 async function purgeChunkArtifacts(env: Env, task: ChunkTask, opts: PurgeOptions): Promise<void> {
   forgetChunkTask(task.uploadId);
   if (task.r2UploadId) {
-    await abortSessionAndRecord(env, task.uploadId, fileKey(task.code), task.r2UploadId);
+    await abortSessionAndRecord(env, task.uploadId, fileKey(task.code), task.r2UploadId, task.storage);
   } else {
-    await removeSessionRecord(env.FILE_STORE, task.uploadId).catch(() => {});
+    await removeSessionRecord(env, task.uploadId).catch(() => {});
   }
   if (opts.removeObject) {
     let exists = true;
@@ -582,7 +605,7 @@ async function purgeChunkArtifacts(env: Env, task: ChunkTask, opts: PurgeOptions
       exists = await codeInUse(env.DB, task.code, task.uploadId);
     } catch {
     }
-    if (!exists) await removeObject(env.FILE_STORE, fileKey(task.code));
+    if (!exists) await storeForBackend(env, task.storage).delete([fileKey(task.code)]);
   }
   if (opts.dropRecords) {
     await dropChunkRecords(env.DB, task.uploadId, task.code, opts.releaseCode).catch((e) =>
@@ -607,7 +630,7 @@ export async function cleanupOrphanSessions(
   env: Env,
   graceMs = toInt(env.ORPHAN_SESSION_GRACE_MS, CHUNK_STALE_MS),
 ): Promise<number> {
-  const records = await listSessionRecords(env.FILE_STORE);
+  const records = await listSessionRecords(env);
   if (!records.length) return 0;
 
   const now = Date.now();
@@ -619,13 +642,112 @@ export async function cleanupOrphanSessions(
     const task = await getChunkTask(env.DB, uploadId).catch(() => null);
     if (task) continue;
 
-    const record = await getSessionRecord(env.FILE_STORE, uploadId);
+    const record = await getSessionRecord(env, uploadId);
     if (!record?.r2UploadId) {
-      await removeSessionRecord(env.FILE_STORE, uploadId);
+      await removeSessionRecord(env, uploadId);
       aborted += 1;
       continue;
     }
-    if (await abortSessionAndRecord(env, uploadId, record.key, record.r2UploadId)) aborted += 1;
+    if (await abortSessionAndRecord(env, uploadId, record.key, record.r2UploadId, record.backend)) aborted += 1;
   }
   return aborted;
+}
+
+export interface UploadPlan {
+  backend: StorageKind;
+  url?: string;
+  code?: string;
+  filename?: string;
+  maxBytes?: number;
+}
+
+export async function issueUploadUrl(env: Env, request: Request): Promise<UploadPlan> {
+  const sizeHeader = request.headers.get('x-file-size');
+  const declared = contentLengthOf(request.headers);
+  const size = sizeHeader && /^\d+$/.test(sizeHeader) ? Number(sizeHeader) : (declared ?? NaN);
+  if (!Number.isSafeInteger(size) || size <= 0) throw new HttpError(422, MESSAGES.invalidFileSize);
+
+  const config = await getConfig(env);
+  if (size > config.maxSize) throw tooLarge(config.maxSize);
+  const selected = await chooseStorage(env);
+  if (selected.kind === 'r2') return { backend: 'r2', maxBytes: config.maxSize };
+
+  const query = queryOf(request);
+  const filename = sanitizeFilename(request.headers.get('x-filename') ?? undefined);
+  const mimeType = normalizeMimeType(request.headers.get('content-type'));
+  const { code } = await authorizeUpload(env, config, request, {
+    bytes: size,
+    code: (query['code'] ?? '').trim(),
+    reserved: query['reserved'] === '1',
+  });
+  const url = await selected.store.presignPut(fileKey(code), mimeType, 3600);
+  if (!url) throw new HttpError(500, 'Failed to issue upload URL');
+  return { backend: 'oss', url, code, filename, maxBytes: config.maxSize };
+}
+
+export async function finalizePresignedUpload(env: Env, request: Request): Promise<UploadResult> {
+  const query = queryOf(request);
+  const code = (query['code'] ?? '').trim();
+  if (!isValidCode(code)) throw new HttpError(400, MESSAGES.codeFormat);
+  const sizeHeader = request.headers.get('x-file-size') ?? query['size'] ?? '';
+  const declared = Number(sizeHeader);
+  if (!Number.isSafeInteger(declared) || declared <= 0) throw new HttpError(422, MESSAGES.invalidFileSize);
+
+  const store = storeForBackend(env, 'oss');
+  const key = fileKey(code);
+  const config = await getConfig(env);
+  if (declared > config.maxSize) throw tooLarge(config.maxSize);
+  const obj = await store.head(key);
+  if (!obj || obj.size !== declared) throw new HttpError(422, MESSAGES.invalidFileSize);
+  const transferMs = Number(query['ms'] || request.headers.get('x-transfer-ms') || 0);
+  recordTransferResult('oss', true, declared, transferMs > 0 ? transferMs : 0);
+
+  const expire = resolveExpire(readExpireInput(query), config);
+  const filename = sanitizeFilename(request.headers.get('x-filename') ?? undefined);
+  const mimeType = normalizeMimeType(request.headers.get('content-type'));
+  await insertFile(env.DB, {
+    code,
+    filename,
+    size: declared,
+    mimeType,
+    expireAt: expire.expireAt,
+    maxDownloads: expire.maxDownloads,
+    clientIp: getClientIp(request.headers),
+    storage: 'oss',
+  });
+  return { code, filename, size: declared };
+}
+
+export async function issuePartUrl(
+  env: Env,
+  uploadId: string,
+  index: number,
+): Promise<{ url: string; backend: 'oss' }> {
+  const { task, r2UploadId } = await requireSession(env, uploadId);
+  if (task.storage !== 'oss') throw new HttpError(409, 'Task is not on OSS');
+  if (task.completingAt > 0) throw new HttpError(409, MESSAGES.chunkCompleting);
+  if (!Number.isInteger(index) || index < 0 || index >= task.totalChunks) {
+    throw new HttpError(422, MESSAGES.chunkIndexInvalid);
+  }
+  const url = await storeForBackend(env, 'oss').presignPart(fileKey(task.code), r2UploadId, index + 1);
+  if (!url) throw new HttpError(500, 'Failed to issue part URL');
+  return { url, backend: 'oss' };
+}
+
+export async function savePresignedPart(
+  env: Env,
+  uploadId: string,
+  index: number,
+  etag: string,
+): Promise<{ ok: true; index: number }> {
+  const { task } = await requireSession(env, uploadId);
+  if (task.completingAt > 0) throw new HttpError(409, MESSAGES.chunkCompleting);
+  if (!Number.isInteger(index) || index < 0 || index >= task.totalChunks) {
+    throw new HttpError(422, MESSAGES.chunkIndexInvalid);
+  }
+  if (!etag || !/^"?[a-f0-9]{16,}"?$/i.test(etag)) throw new HttpError(422, 'Invalid part ETag');
+  if (!(await saveChunkPart(env.DB, uploadId, index, etag.replace(/^"|"$/g, '')))) {
+    throw new HttpError(409, MESSAGES.chunkCompleting);
+  }
+  return { ok: true, index };
 }

@@ -5,7 +5,7 @@ import { getFileByCode } from '../db';
 import { assertLookupAllowed, loadTextView } from '../files';
 import { homePage, retrievePage, filePage } from '../templates/pages';
 import { turnstileConfigured, turnstileSiteKey } from '../turnstile';
-import { CHUNK_THRESHOLD, fileKey, getClientIp, isValidCode } from '../utils';
+import { CHUNK_THRESHOLD, getClientIp } from '../utils';
 import { baseUrlOf, deferTask, noStore, pathParam } from '../respond';
 import { cached } from '../cache';
 
@@ -39,24 +39,18 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     noStore(c);
     const code = pathParam(c, 'code');
     const ip = getClientIp(c.req.raw.headers);
-    const objPromise: Promise<R2ObjectBody | null> =
-      isValidCode(code) ? c.env.FILE_STORE.get(fileKey(code)) : Promise.resolve(null);
-    objPromise.catch(() => {});
     const [file, config] = await Promise.all([getFileByCode(c.env.DB, code), getConfig(c.env)]);
     if (!file) {
-      void objPromise.then((obj) => obj?.body?.cancel()).catch(() => {});
       await assertLookupAllowed(c.env, ip);
       return c.html(retrievePage(code, config.wallpaperUrl));
     }
     if (!file.isText) {
-      void objPromise.then((obj) => obj?.body?.cancel()).catch(() => {});
       return c.html(filePage(file, baseUrlOf(c), config.wallpaperUrl));
     }
     const view = await loadTextView(c.env, file, {
       defer: (task) => {
         void deferTask(c, task);
       },
-      objPromise,
     });
     if (view.status === 'maxExceeded') {
       return c.html(

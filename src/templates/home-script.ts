@@ -218,7 +218,7 @@ const HOME_SCRIPT = `
           }
           xhr.onload = function () {
             if (xhr.status >= 200 && xhr.status < 300) {
-              resolve({ status: xhr.status, text: xhr.responseText });
+              resolve({ status: xhr.status, text: xhr.responseText, etag: xhr.getResponseHeader('ETag') });
               return;
             }
             var data = null;
@@ -272,24 +272,58 @@ const HOME_SCRIPT = `
       var token = turnstileToken();
       var headers = {
         'X-Filename': encodeURIComponent(file.name),
+        'X-File-Size': String(file.size),
         'Content-Type': file.type || 'application/octet-stream'
       };
       if (token) headers['X-Turnstile-Token'] = token;
       var report = transferThrottle(onProgress, false);
-      return xhrSend({
-        method: 'POST',
-        url: '/api/upload?' + queryOf(params) + '&code=' + encodeURIComponent(code || '') + (reserved ? '&reserved=1' : ''),
-        headers: headers,
-        body: file,
-        maxAttempts: maxAttempts || 1,
-        idempotent: false,
-        label: '上传失败',
-        onUploadProgress: report,
-        onRetry: function () { onProgress(0, file.size); }
-      }).then(function (res) {
-        var data = null;
-        try { data = JSON.parse(res.text); } catch (err) { data = null; }
-        if (!data || !data.code) throw new Error((data && data.error) || '上传失败（响应格式错误）');
+      var qs = queryOf(params) + '&code=' + encodeURIComponent(code || '') + (reserved ? '&reserved=1' : '');
+
+      function directR2(uploadCode, uploadReserved, extra) {
+        var url = '/api/upload?' + queryOf(params) + '&storage=r2&code=' + encodeURIComponent(uploadCode || '') + (uploadReserved ? '&reserved=1' : '') + (extra || '');
+        return xhrSend({
+          method: 'POST',
+          url: url,
+          headers: headers,
+          body: file,
+          maxAttempts: maxAttempts || 1,
+          idempotent: false,
+          label: '上传失败',
+          onUploadProgress: report,
+          onRetry: function () { onProgress(0, file.size); }
+        }).then(function (res) {
+          var data = null;
+          try { data = JSON.parse(res.text); } catch (err) { data = null; }
+          if (!data || !data.code) throw new Error((data && data.error) || '上传失败（响应格式错误）');
+          return data;
+        });
+      }
+
+      return fetchJson('/api/upload/url?' + qs, { method: 'POST', headers: headers }).then(function (plan) {
+        if (!plan || plan.backend !== 'oss') return directR2(code, reserved);
+        var t0 = Date.now();
+        return xhrSend({
+          method: 'PUT',
+          url: plan.url,
+          headers: {},
+          body: file,
+          maxAttempts: maxAttempts || 1,
+          label: '上传失败',
+          onUploadProgress: report,
+          onRetry: function () { onProgress(0, file.size); }
+        }).then(function () {
+          var finalQs = queryOf(params) + '&code=' + encodeURIComponent(plan.code || code || '') + '&size=' + file.size + '&ms=' + (Date.now() - t0);
+          return fetchJson('/api/upload/finalize?' + finalQs, {
+            method: 'POST',
+            headers: { 'X-Filename': encodeURIComponent(file.name), 'Content-Type': file.type || 'application/octet-stream' }
+          });
+        }, function () {
+          // OSS 线路失败时自动回退到 R2；复用已预占的取件码
+          onProgress(0, file.size);
+          return directR2(plan.code || code, true, '&fallback=oss');
+        });
+      }).then(function (data) {
+        if (!data || !data.code) throw new Error('上传失败（响应格式错误）');
         onProgress(file.size, file.size);
         return data;
       });
@@ -301,9 +335,27 @@ const HOME_SCRIPT = `
       var token = turnstileToken();
       var headers = { 'Content-Type': 'application/octet-stream' };
       if (token) headers['X-Turnstile-Token'] = token;
+      var base = '/api/upload/chunk/' + encodeURIComponent(s.upload_id) + '/' + n;
+      if (s.storage === 'oss') {
+        return fetchJson(base + '/url').then(function (issued) {
+          return xhrSend({
+            method: 'PUT',
+            url: issued.url,
+            headers: {},
+            body: blob,
+            maxAttempts: maxAttempts || 1,
+            label: '分片 ' + (n + 1) + ' 上传失败',
+            onUploadProgress: function (loaded) { onLoaded(n, loaded); },
+            onRetry: function () { onLoaded(n, 0); }
+          }).then(function (res) {
+            if (!res.etag) throw new Error('分片 ' + (n + 1) + ' 缺少 ETag');
+            return fetchJson(base + '/etag', { method: 'POST', headers: { 'X-Part-Etag': res.etag } });
+          });
+        }).then(function () { onLoaded(n, blob.size); });
+      }
       return xhrSend({
         method: 'PUT',
-        url: '/api/upload/chunk/' + encodeURIComponent(s.upload_id) + '/' + n,
+        url: base,
         headers: headers,
         body: blob,
         maxAttempts: maxAttempts || 1,
@@ -325,6 +377,8 @@ const HOME_SCRIPT = `
       var finished = 0;
       var bail = null;
       var lastReport = 0;
+      var settle;
+      var done = new Promise(function (resolve) { settle = resolve; });
       function partSize(n) {
         var start = n * s.chunk_size;
         return Math.min(start + s.chunk_size, file.size) - start;
@@ -342,33 +396,32 @@ const HOME_SCRIPT = `
         live[n] = bytes;
         report(false);
       }
-      function worker() {
-        if (bail || !queue.length) return Promise.resolve();
-        var n = queue.shift();
+      function startPart(n) {
         active += 1;
         var started = Date.now();
-        return putPart(s, file, n, onLoaded, maxAttempts).then(function () {
+        putPart(s, file, n, onLoaded, maxAttempts).then(function () {
           active -= 1;
           live[n] = partSize(n);
           finished += 1;
           report(true);
           var secs = (Date.now() - started) / 1000;
           var speed = secs > 0 ? partSize(n) / secs : 0;
-          var before = lanesMax;
           if (speed >= UPLOAD_SPEED_UP_BPS && lanesMax < UPLOAD_LANES_MAX) lanesMax += 1;
           else if (speed < UPLOAD_SPEED_DOWN_BPS && lanesMax > 1) lanesMax -= 1;
-          if (lanesMax > before && queue.length) workers.push(worker());
-          if (active >= lanesMax) return undefined;
-          return worker();
+          pump();
         }, function (e) {
           active -= 1;
           if (!bail) bail = e;
+          pump();
         });
       }
+      function pump() {
+        while (!bail && active < lanesMax && queue.length) startPart(queue.shift());
+        if (!queue.length && active === 0) settle();
+      }
       report(true);
-      var workers = [];
-      for (var i = 0; i < Math.min(lanesMax, queue.length); i++) workers.push(worker());
-      return Promise.all(workers).then(function () { if (bail) throw bail; });
+      pump();
+      return done.then(function () { if (bail) throw bail; });
     }
 
     var PENDING_PREFIX = 'fcb_chunk_upload:';
@@ -403,6 +456,7 @@ const HOME_SCRIPT = `
         upload_id: st.upload_id,
         chunk_size: Number(st.chunk_size) || CHUNK_SIZE,
         total_chunks: Number(st.total_chunks) || 0,
+        storage: st.storage === 'oss' ? 'oss' : 'r2',
         received: withStatus && Array.isArray(st.received) ? st.received : null
       };
     }
@@ -676,6 +730,18 @@ export const CODE_GROUPS_SCRIPT = `
       autoSubmitPickup(group, hidden.value);
     }
 
+    function fillCodeBoxes(group, digits, start) {
+      var boxes = codeGroupBoxes(group);
+      var text = String(digits || '').replace(/\\D/g, '').slice(0, boxes.length);
+      if (!text) return;
+      var from = text.length >= boxes.length ? 0 : Math.max(0, start || 0);
+      if (from + text.length > boxes.length) from = Math.max(0, boxes.length - text.length);
+      for (var j = 0; j < text.length; j++) boxes[from + j].value = text[j];
+      var focusIndex = Math.min(from + text.length, boxes.length - 1);
+      if (boxes[focusIndex]) boxes[focusIndex].focus();
+      syncCodeGroup(group);
+    }
+
     function autoSubmitPickup(group, value) {
       if (!group.hasAttribute('data-autosubmit') || !/^\\d{5}$/.test(value)) return;
       var form = group.closest('form');
@@ -693,7 +759,13 @@ export const CODE_GROUPS_SCRIPT = `
         var boxes = codeGroupBoxes(group);
         boxes.forEach(function (b, i) {
           b.addEventListener('input', function () {
-            b.value = (b.value || '').replace(/\\D/g, '').slice(-1);
+            var digits = (b.value || '').replace(/\\D/g, '');
+            if (digits.length > 1) {
+              b.value = '';
+              fillCodeBoxes(group, digits, i);
+              return;
+            }
+            b.value = digits.slice(-1);
             if (b.value && i < boxes.length - 1) boxes[i + 1].focus();
             syncCodeGroup(group);
           });
@@ -714,12 +786,11 @@ export const CODE_GROUPS_SCRIPT = `
             else if (e.key === 'ArrowRight' && i < boxes.length - 1) boxes[i + 1].focus();
           });
           b.addEventListener('paste', function (e) {
-            var text = ((e.clipboardData || window.clipboardData).getData('text') || '').replace(/\\D/g, '').slice(0, 5);
+            var raw = (e.clipboardData || window.clipboardData).getData('text') || '';
+            var text = raw.replace(/\\D/g, '').slice(0, boxes.length);
             if (!text) return;
             e.preventDefault();
-            text.split('').forEach(function (ch, j) { if (boxes[j]) boxes[j].value = ch; });
-            boxes[Math.min(text.length, boxes.length - 1)].focus();
-            syncCodeGroup(group);
+            fillCodeBoxes(group, text, i);
           });
         });
       });
