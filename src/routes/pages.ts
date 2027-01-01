@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import type { Env } from '../types';
-import { getConfig } from '../config';
-import { getActiveFileByCode, incrementDownloads } from '../db';
+import { CONFIG_READ_KEYS, configFromSettings, getConfig } from '../config';
+import { getFileWithSettings, incrementDownloads } from '../db';
 import { homePage, retrievePage, filePage, errorPage } from '../templates/pages';
 import { turnstileConfigured, turnstileSiteKey } from '../turnstile';
 import { CHUNK_SIZE, CODE_LENGTH, getClientIp, isValidCode, MESSAGES } from '../utils';
@@ -30,23 +30,26 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get('/r', async (c) => {
     const code = (c.req.query('code') ?? '').trim();
     if (code) return c.redirect(`/r/${encodeURIComponent(code)}`);
-    noStore(c);
+    c.header('Cache-Control', 'private, max-age=30');
     return c.html(retrievePage(undefined, (await getConfig(c.env)).wallpaperUrl));
   });
 
   app.get('/r/:code', async (c) => {
-    noStore(c);
     const code = pathParam(c, 'code');
-    const [file, config] = await Promise.all([getActiveFileByCode(c.env.DB, code), getConfig(c.env)]);
+    const { file, settings } = await getFileWithSettings(c.env.DB, code, CONFIG_READ_KEYS);
+    const config = configFromSettings(settings);
     if (!file) {
+      noStore(c);
       const allowed = await allowRate(c.env.DB, 'lookup', getClientIp(c.req.raw.headers) || 'unknown');
       if (!allowed) return c.html(errorPage(MESSAGES.operationFailed, '查询失败次数过多，请稍后再试', config.wallpaperUrl), 429);
       return c.html(retrievePage(code, config.wallpaperUrl));
     }
     const baseUrl = baseUrlOf(c);
     if (!file.isText) {
+      c.header('Cache-Control', 'private, max-age=8, stale-while-revalidate=30');
       return c.html(filePage(file, baseUrl, config.wallpaperUrl));
     }
+    noStore(c);
     const counted = await incrementDownloads(c.env.DB, code);
     if (!counted) {
       return c.html(filePage(file, baseUrl, config.wallpaperUrl, { error: '该内容已达最大查看次数。' }));

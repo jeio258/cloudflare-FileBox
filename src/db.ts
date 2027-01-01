@@ -255,6 +255,22 @@ function toUpload(row: UploadDbRow): UploadSession {
   };
 }
 
+export async function getFileWithSettings(
+  db: D1Database,
+  code: string,
+  keys: string[],
+): Promise<{ file: FileRecord | null; settings: Record<string, string> }> {
+  const placeholders = keys.map(() => '?').join(',');
+  const [fileRes, settingsRes] = await db.batch([
+    db.prepare('SELECT * FROM files WHERE code = ? AND expire_at > ?').bind(code, Date.now()),
+    db.prepare(`SELECT key, value FROM settings WHERE key IN (${placeholders})`).bind(...keys),
+  ]);
+  const row = ((fileRes.results ?? []) as FileDbRow[])[0];
+  const settings: Record<string, string> = {};
+  for (const r of (settingsRes.results ?? []) as { key: string; value: string }[]) settings[r.key] = r.value;
+  return { file: row ? toFile(row) : null, settings };
+}
+
 export async function getActiveFileByCode(db: D1Database, code: string): Promise<FileRecord | null> {
   const row = await db
     .prepare('SELECT * FROM files WHERE code = ? AND expire_at > ?')

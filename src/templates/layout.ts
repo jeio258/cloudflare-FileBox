@@ -29,6 +29,9 @@ export function layout(
   <title>${title}</title>
   <meta name="description" content="${escapeHtml(description)}">
   <link rel="icon" href="https://q1.qlogo.cn/g?b=qq&nk=2847495839&s=100">
+  <script type="speculationrules">
+  {"prefetch":[{"source":"document","where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":"/api/*"}},{"not":{"href_matches":"/admin/logout*"}},{"not":{"href_matches":"/admin/delete/*"}},{"not":{"href_matches":"/admin/cleanup*"}}]},"eagerness":"moderate"}]}
+  </script>
   <style>${STYLE_MIN}</style>
   ${headExtra}
   ${wallpaper ? `<style>body.bg-ready{background-image:url("${wallpaper}")}</style>` : ''}
@@ -83,6 +86,24 @@ export function layout(
     }, true);
     window.addEventListener('pageshow', finish);
     window.addEventListener('pagehide', function () { bar.removeAttribute('data-active'); });
+  })();
+  (function () {
+    if (window.HTMLScriptElement && HTMLScriptElement.supports && HTMLScriptElement.supports('speculationrules')) return;
+    var seen = {};
+    document.addEventListener('mouseover', function (e) {
+      var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if (!a || a.target === '_blank' || a.hasAttribute('download')) return;
+      if (a.origin !== location.origin) return;
+      var href = a.getAttribute('href') || '';
+      if (!href || href.charAt(0) === '#' || href.indexOf('/api/') === 0 || /logout|delete|cleanup/.test(href)) return;
+      if (seen[href]) return;
+      seen[href] = 1;
+      var l = document.createElement('link');
+      l.rel = 'prefetch';
+      l.as = 'document';
+      l.href = href;
+      document.head.appendChild(l);
+    }, { passive: true });
   })();
   function codeCopy(el, t) {
     navigator.clipboard.writeText(t).then(function () {

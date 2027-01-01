@@ -7,12 +7,15 @@ import { runMaintenance } from '../maintenance';
 import { ADMIN_PAGE_SIZE, fileKey, thumbKey, toInt } from '../utils';
 import { turnstileConfigured } from '../turnstile';
 import { adminLoginPage, adminPanel, adminSettingsPage } from '../templates/pages';
-import { fileFilters, noStore } from '../respond';
+import { fileFilters } from '../respond';
 import { storageFor } from '../storage';
+
+const PRIVATE_CACHE = 'private, max-age=5';
+const bust = () => `?_=${Date.now()}`;
 
 export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get('/admin', async (c) => {
-    noStore(c);
+    c.header('Cache-Control', PRIVATE_CACHE);
     const filters = fileFilters(c);
     let page = Math.max(1, Math.floor(Number(c.req.query('page')) || 1));
     let data = await getAdminPageData(c.env.DB, page, ADMIN_PAGE_SIZE, filters, CONFIG_READ_KEYS, SESSION_KEY);
@@ -38,7 +41,7 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
   });
 
   app.get('/admin/settings', async (c) => {
-    noStore(c);
+    c.header('Cache-Control', PRIVATE_CACHE);
     const data = await getAdminSettingsData(c.env.DB, CONFIG_READ_KEYS, SESSION_KEY);
     const config = configFromSettings(data.settings);
     if (!adminSessionMatches(c.req.raw, data.session)) {
@@ -53,7 +56,7 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
   });
 
   app.post('/admin/settings', async (c) => {
-    if (!(await isAdminAuthed(c, c.env))) return c.redirect('/admin', 303);
+    if (!(await isAdminAuthed(c, c.env))) return c.redirect(`/admin${bust()}`, 303);
     const body = await c.req.parseBody();
     const mb = (v: unknown) =>
       typeof v === 'string' && v.trim() !== '' ? Math.round(Number(v) * 1024 * 1024) : undefined;
@@ -69,25 +72,25 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
     if (maxTotal !== undefined && Number.isFinite(maxTotal)) patch.maxTotalStorage = maxTotal;
     if (days > 0) patch.defaultExpireDays = days;
     await updateConfig(c.env, patch);
-    return c.redirect('/admin/settings?saved=1', 303);
+    return c.redirect(`/admin/settings?saved=1&_=${Date.now()}`, 303);
   });
 
   app.post('/admin/login', async (c) => {
     const body = await c.req.parseBody();
     const result = await login(c, c.env, typeof body['password'] === 'string' ? body['password'] : '');
-    if (result.success) return c.redirect('/admin', 303);
-    noStore(c);
+    if (result.success) return c.redirect(`/admin${bust()}`, 303);
+    c.header('Cache-Control', 'no-store');
     const config = await getConfig(c.env).catch(() => ({ wallpaperUrl: '' }));
     return c.html(adminLoginPage(result.error, config.wallpaperUrl), result.status);
   });
 
   app.on(['GET', 'POST'], '/admin/logout', async (c) => {
     await logout(c, c.env);
-    return c.redirect('/', 303);
+    return c.redirect(`/${bust()}`, 303);
   });
 
   app.post('/admin/delete/:id', async (c) => {
-    if (!(await isAdminAuthed(c, c.env))) return c.redirect('/admin', 303);
+    if (!(await isAdminAuthed(c, c.env))) return c.redirect(`/admin${bust()}`, 303);
     const id = Number(c.req.param('id'));
     if (Number.isInteger(id)) {
       const file = await getFileById(c.env.DB, id);
@@ -103,13 +106,13 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
         await deleteFileRow(c.env.DB, id);
       }
     }
-    return c.redirect('/admin', 303);
+    return c.redirect(`/admin${bust()}`, 303);
   });
 
   app.post('/admin/cleanup', async (c) => {
-    if (!(await isAdminAuthed(c, c.env))) return c.redirect('/admin', 303);
+    if (!(await isAdminAuthed(c, c.env))) return c.redirect(`/admin${bust()}`, 303);
     await runMaintenance(c.env);
-    return c.redirect('/admin', 303);
+    return c.redirect(`/admin${bust()}`, 303);
   });
 
 }

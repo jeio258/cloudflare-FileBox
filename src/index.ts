@@ -1,8 +1,8 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import type { Env } from './types';
-import { ensureSchema } from './db';
 import { getConfig } from './config';
+import { ensureSchema } from './db';
 import { runMaintenance } from './maintenance';
 import { errorPage } from './templates/pages';
 import { registerPageRoutes } from './routes/pages';
