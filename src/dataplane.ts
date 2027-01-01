@@ -92,6 +92,7 @@ export async function handleDownloadDataPlane(
       rangeHeader: request.headers.get('range'),
       ifRange: request.headers.get('if-range'),
       continuation: new URL(request.url).searchParams.get('cont') === '1',
+      allowOssRedirect: true,
       defer: (task) => {
         void deferTask(ctx, task);
       },
@@ -111,11 +112,13 @@ export async function handleDownloadDataPlane(
       return withBaseline(htmlResponse(errorPage(MESSAGES.maxExceeded, '该文件的下载次数已用完', wallpaperUrl), 403), env);
     }
 
-    if (!isHead && !lookup.range) {
-      const store = storeForBackend(env, lookup.file.storage);
-      if (store.kind === 'oss') {
-        const direct = await store.presignGet(fileKey(code));
-        if (direct) return withBaseline(new Response(null, { status: 302, headers: { Location: direct, 'Cache-Control': 'no-store' } }), env);
+    if (!isHead && !lookup.range && lookup.file.storage === 'oss' && lookup.obj.body === null) {
+      const direct = await storeForBackend(env, 'oss').presignGet(fileKey(code), { filename: lookup.file.filename });
+      if (direct) {
+        return withBaseline(
+          new Response(null, { status: 302, headers: { Location: direct, 'Cache-Control': 'no-store' } }),
+          env,
+        );
       }
     }
     return withBaseline(buildDownloadResponse(lookup.file, lookup.obj, isHead, lookup.range), env);

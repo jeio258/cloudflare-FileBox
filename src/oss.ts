@@ -180,7 +180,7 @@ export interface OssStore {
   kind: 'oss';
   config: OssConfig;
   presignPut(key: string, expiresSec?: number): Promise<string>;
-  presignGet(key: string, expiresSec?: number): Promise<string>;
+  presignGet(key: string, filename?: string, expiresSec?: number): Promise<string>;
   presignPart(key: string, uploadId: string, partNumber: number, expiresSec?: number): Promise<string>;
   put(key: string, body: string | ArrayBuffer | ArrayBufferView, meta: { contentType: string; filename?: string }): Promise<void>;
   head(key: string): Promise<OssHead | null>;
@@ -221,7 +221,14 @@ export function createOssStore(cfg: OssConfig): OssStore {
     kind: 'oss',
     config: cfg,
     presignPut: (key, expiresSec = 3600) => presign(cfg, 'PUT', key, {}, expiresSec),
-    presignGet: (key, expiresSec = 3600) => presign(cfg, 'GET', key, {}, expiresSec),
+    presignGet: (key, filename?: string, expiresSec = 3600) => {
+      const query: Record<string, string> = {};
+      if (filename) {
+        const ascii = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_') || 'download';
+        query['response-content-disposition'] = `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+      }
+      return presign(cfg, 'GET', key, query, expiresSec);
+    },
     presignPart: (key, uploadId, partNumber, expiresSec = 3600) =>
       presign(cfg, 'PUT', key, { partNumber: String(partNumber), uploadId }, expiresSec),
 

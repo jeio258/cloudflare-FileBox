@@ -6,13 +6,11 @@ import { ensureSchemaSafe } from './db';
 import { getConfig } from './config';
 import { runMaintenance } from './maintenance';
 import { errorPage } from './templates/pages';
-import { registerStaticRoutes } from './routes/static';
 import { registerPageRoutes } from './routes/pages';
 import { registerApiRoutes } from './routes/api';
 import { registerAdminRoutes } from './routes/admin';
 import compatApi from './routes/compat';
-import { deferTask, withResponseHeaders } from './respond';
-import { probeStorage } from './store';
+import { withResponseHeaders } from './respond';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { MESSAGES, publicMessage, statusOf } from './utils';
 import {
@@ -36,7 +34,6 @@ app.use('*', async (c, next) => {
 app.use('*', async (c, next) => {
   await ensureSchemaSafe(c.env.DB);
   await next();
-  void deferTask(c, probeStorage(c.env).catch(() => {}));
 });
 
 app.onError((err, c) => {
@@ -56,7 +53,6 @@ app.onError((err, c) => {
   return withResponseHeaders(res, { apiPath: isApi, varyOrigin: true, env: c.env });
 });
 
-registerStaticRoutes(app);
 registerPageRoutes(app);
 registerApiRoutes(app);
 registerAdminRoutes(app);

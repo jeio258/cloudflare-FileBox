@@ -13,11 +13,8 @@ import {
 import { layout } from './layout';
 import { CODE_GROUPS_SCRIPT } from './home-script';
 import { HOME_JS_MIN } from './home-script.min';
-import { contentHash } from './hash';
 
 const card = (inner: string) => `<div class="card">${inner}</div>`;
-
-const HOME_JS_HASH = contentHash(HOME_JS_MIN);
 
 function pageNav(): string {
   return `<a href="/?send=1">发件</a>
@@ -195,7 +192,7 @@ ${codeBoxes({ groupId: 'textCodeBoxes', hiddenId: 'textCode', name: 'code', aria
       maxTextBytes: ${MAX_TEXT_BYTES}
     };
     </script>
-    <script src="/static/home.js?v=${HOME_JS_HASH}" defer></script>
+    <script>${HOME_JS_MIN}</script>
 `;
 
   return layout(

@@ -56,6 +56,7 @@ const HOME_SCRIPT = `
 
     function setFiles(list) {
       pendingFiles = Array.prototype.slice.call(list || []);
+      pendingFiles.forEach(prepareThumb);
       renderChips();
       reportOverLimit();
     }
@@ -114,6 +115,8 @@ const HOME_SCRIPT = `
         window.addEventListener(ev, function (e) { e.preventDefault(); });
       });
       window.addEventListener('paste', function (e) {
+        var target = e.target;
+        if (target && target.closest && target.closest('input, textarea, [contenteditable]')) return;
         var files = e.clipboardData && e.clipboardData.files;
         if (files && files.length) { e.preventDefault(); setFiles(files); }
       });
@@ -543,37 +546,52 @@ const HOME_SCRIPT = `
       });
     }
 
-    function uploadThumb(file, code) {
-      if (!/^image\\//.test(file.type || '')) return Promise.resolve();
-      return new Promise(function (resolve) {
+    var thumbJobs = {};
+    function thumbJobKey(file) {
+      return file.name + '|' + file.size + '|' + (file.lastModified || 0);
+    }
+    function prepareThumb(file) {
+      var key = thumbJobKey(file);
+      if (thumbJobs[key]) return thumbJobs[key];
+      if (!/^image\\//.test(file.type || '')) {
+        thumbJobs[key] = Promise.resolve(null);
+        return thumbJobs[key];
+      }
+      thumbJobs[key] = new Promise(function (resolve) {
         var url = URL.createObjectURL(file);
         var img = new Image();
         img.onload = function () {
-          var maxEdge = 1024;
+          var maxEdge = 720;
           var scale = Math.min(1, maxEdge / Math.max(img.width, img.height));
           var w = Math.max(1, Math.round(img.width * scale));
           var h = Math.max(1, Math.round(img.height * scale));
           var canvas = document.createElement('canvas');
           canvas.width = w; canvas.height = h;
           var ctx = canvas.getContext('2d');
-          if (!ctx) { URL.revokeObjectURL(url); resolve(); return; }
+          if (!ctx) { URL.revokeObjectURL(url); resolve(null); return; }
           ctx.drawImage(img, 0, 0, w, h);
           URL.revokeObjectURL(url);
           canvas.toBlob(function (blob) {
-            if (!blob || blob.size > MAX_THUMB_BYTES) return resolve();
-            var url = '/api/thumb/' + encodeURIComponent(code);
-            var init = { method: 'POST', body: blob };
-            if (blob.size <= ${KEEPALIVE_MAX_BYTES}) {
-              fetch(url, Object.assign({ keepalive: true }, init)).catch(function () {});
-              resolve();
-              return;
-            }
-            fetch(url, init).catch(function () {}).then(resolve);
-          }, 'image/webp', 0.82);
+            resolve(blob && blob.size <= MAX_THUMB_BYTES ? blob : null);
+          }, 'image/webp', 0.72);
         };
-        img.onerror = function () { URL.revokeObjectURL(url); resolve(); };
+        img.onerror = function () { URL.revokeObjectURL(url); resolve(null); };
         img.src = url;
       });
+      return thumbJobs[key];
+    }
+    function uploadThumb(file, code) {
+      var job = thumbJobs[thumbJobKey(file)];
+      if (!job) return;
+      job.then(function (blob) {
+        if (!blob) return;
+        var url = '/api/thumb/' + encodeURIComponent(code);
+        if (blob.size <= ${KEEPALIVE_MAX_BYTES}) {
+          fetch(url, { method: 'POST', body: blob, keepalive: true }).catch(function () {});
+        } else {
+          fetch(url, { method: 'POST', body: blob }).catch(function () {});
+        }
+      }).catch(function () {});
     }
 
     function sendOne(file, params, code, onProgress, reserved) {
@@ -631,7 +649,8 @@ const HOME_SCRIPT = `
                 meta.textContent = fmtBytes(loaded) + ' / ' + fmtBytes(total);
               }, files.length > 1).then(function (data) {
                 results.push(data);
-                return uploadThumb(file, data.code);
+                uploadThumb(file, data.code);
+                return data;
               });
             });
           });
@@ -756,6 +775,8 @@ export const CODE_GROUPS_SCRIPT = `
 
     function initCodeGroups() {
       document.querySelectorAll('.code-boxes[data-code-target]').forEach(function (group) {
+        if (group.getAttribute('data-code-ready') === '1') return;
+        group.setAttribute('data-code-ready', '1');
         var boxes = codeGroupBoxes(group);
         boxes.forEach(function (b, i) {
           b.addEventListener('input', function () {
@@ -809,7 +830,8 @@ export const CODE_GROUPS_SCRIPT = `
       return true;
     }
 
-    document.addEventListener('DOMContentLoaded', initCodeGroups);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initCodeGroups);
+    else initCodeGroups();
   ;
 `;
 

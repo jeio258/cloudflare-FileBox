@@ -78,14 +78,15 @@ export const STYLE = `
   border: 0;
 }
 
+html, body {
+  background-color: var(--color-paper);
+}
 body {
   font-family: var(--font-body);
-  background-color: var(--color-paper);
   color: var(--color-ink);
   min-height: 100vh;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
-  transition: background-color 700ms var(--ease-out), color 700ms var(--ease-out);
 }
 
 ::selection { background: var(--color-accent-soft); }
@@ -117,7 +118,7 @@ body.bg-ready {
   border: 1px solid var(--border-glass);
   box-shadow: var(--shadow-panel);
   overflow: hidden;
-  animation: cardIn var(--dur-long) var(--ease-out) both;
+  animation: cardIn var(--dur-short) var(--ease-out) both;
 }
 .card::before {
   content: "";
@@ -130,8 +131,8 @@ body.bg-ready {
 .card + .card { margin-top: 16px; }
 
 @keyframes cardIn {
-  from { opacity: 0; transform: translateY(6px); }
-  to   { opacity: 1; transform: translateY(0); }
+  from { transform: translateY(6px); }
+  to   { transform: translateY(0); }
 }
 
 .header {
@@ -776,10 +777,6 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 }
 
 @media (max-width: 560px) {
-  .card {
-    backdrop-filter: blur(12px) saturate(1.15);
-    -webkit-backdrop-filter: blur(12px) saturate(1.15);
-  }
   .header {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -826,6 +823,11 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 }
 
 @media (max-width: 719px) {
+  .card {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--color-paper-2);
+  }
   body.bg-ready { background-attachment: scroll; }
   .share-grid { flex-direction: column; gap: 20px; }
   .command-box { flex-grow: 0; }

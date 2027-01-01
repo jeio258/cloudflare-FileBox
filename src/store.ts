@@ -12,7 +12,7 @@ import { getState, setState } from './db';
 type R2PutBody = string | ArrayBuffer | ArrayBufferView | Blob | ReadableStream | null;
 
 export interface StoreObject {
-  body: ReadableStream<Uint8Array>;
+  body: ReadableStream<Uint8Array> | null;
   size: number;
   etag: string;
   uploaded: Date;
@@ -29,7 +29,7 @@ export interface StoreMeta {
 export interface Store {
   kind: 'r2' | 'oss';
   presignPut(key: string, contentType?: string, expiresSec?: number): Promise<string | null>;
-  presignGet(key: string, expiresSec?: number): Promise<string | null>;
+  presignGet(key: string, opts?: { filename?: string; expiresSec?: number }): Promise<string | null>;
   presignPart(key: string, uploadId: string, partNumber: number, expiresSec?: number): Promise<string | null>;
   put(key: string, body: string | ArrayBuffer | ArrayBufferView | ReadableStream | null, meta: StoreMeta): Promise<{ size: number }>;
   head(key: string): Promise<{ size: number; etag: string; uploaded: Date } | null>;
@@ -114,7 +114,7 @@ const r2Store = (bucket: R2Bucket): Store => ({
 const ossStore = (oss: OssStore): Store => ({
   kind: 'oss',
   presignPut: (key, _contentType, expiresSec) => oss.presignPut(key, expiresSec),
-  presignGet: (key, expiresSec) => oss.presignGet(key, expiresSec),
+  presignGet: (key, opts) => oss.presignGet(key, opts?.filename, opts?.expiresSec),
   presignPart: (key, uploadId, partNumber, expiresSec) => oss.presignPart(key, uploadId, partNumber, expiresSec),
 
   async head(key) {
@@ -160,6 +160,7 @@ const ossStore = (oss: OssStore): Store => ({
 });
 
 export async function readObjectText(obj: StoreObject): Promise<string> {
+  if (!obj.body) return '';
   return new Response(obj.body).text();
 }
 
@@ -210,7 +211,7 @@ function recordMetric(kind: StorageKind, ms: number, ok: boolean, bytes?: number
 
 function scoreOf(kind: StorageKind): number {
   const m = metrics[kind];
-  if (!m) return 1_000;
+  if (!m) return kind === 'oss' ? 0 : 1;
   if (m.failures > 0) return 1_000_000 + m.failures * 5_000;
   if (m.speed > 0) return -m.speed;
   return kind === 'oss' ? 0 : 1;
@@ -319,12 +320,7 @@ export async function chooseStorage(env: Env): Promise<{ kind: StorageKind; stor
   const kinds = availableStorageKinds(env);
   if (kinds.length === 1) return { kind: kinds[0], store: storeForBackend(env, kinds[0]) };
   await loadMetrics(env);
-  if (probeInFlight) await probeInFlight.catch(() => {});
-  if (kinds.some((k) => !metrics[k])) {
-    await probeStorage(env).catch(() => {});
-  } else if (Date.now() - lastProbeAt > PROBE_TTL_MS) {
-    void probeStorage(env).catch(() => {});
-  }
+  if (Date.now() - lastProbeAt > PROBE_TTL_MS) void probeStorage(env).catch(() => {});
   const kind = kinds.slice().sort((a, b) => scoreOf(a) - scoreOf(b))[0];
   return { kind, store: storeForBackend(env, kind) };
 }

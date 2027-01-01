@@ -1,8 +1,5 @@
 import { escapeHtml } from '../utils';
 import { STYLE } from './style';
-import { contentHash } from './hash';
-
-const STYLE_HASH = contentHash(STYLE);
 
 export const DEFAULT_DESCRIPTION =
   'Cloudflare FileBox：上传文件或文本，生成 5 位取件码，凭取件码下载。';
@@ -28,13 +25,12 @@ export function layout(
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#101012" media="(prefers-color-scheme: dark)">
-  <style>html{background:#f5f5f7}@media (prefers-color-scheme: dark){html{background:#101012}}</style>
   <title>${title}</title>
   <meta name="description" content="${escapeHtml(description)}">
   <link rel="icon" href="https://q1.qlogo.cn/g?b=qq&nk=2847495839&s=640">
   <link rel="preconnect" href="https://t.alcy.cc">
   <link rel="dns-prefetch" href="https://t.alcy.cc">
-  <link rel="stylesheet" href="/static/style.css?v=${STYLE_HASH}">
+  <style>${STYLE}</style>
   ${wallpaper ? `<style>body.bg-ready{background-image:url("${wallpaper}")}</style>` : ''}
 </head>
 <body>

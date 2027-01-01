@@ -104,6 +104,7 @@ export async function resolveShare(
     ifRange?: string | null;
     continuation?: boolean;
     defer?: (task: Promise<unknown>) => void;
+    allowOssRedirect?: boolean;
   },
 ): Promise<ShareLookup> {
   if (!code) throw new HttpError(422, MESSAGES.missingCode);
@@ -171,6 +172,22 @@ export async function resolveShare(
     countTask = claimFirstDownload(env.DB, code);
   } else if (mode === 'defer') {
     deferCount = true;
+  }
+
+  if (opts.allowOssRedirect && !range && file.storage === 'oss') {
+    const head = await primary.head(key);
+    if (head) {
+      const counted = countTask ? await countTask : null;
+      if (countFailureIsMax && counted === false) return { status: 'maxExceeded', file };
+      if (deferCount && opts.defer) {
+        opts.defer(incrementDownload(env.DB, code).catch(() => false));
+      }
+      return {
+        status: 'ok',
+        file,
+        obj: { size: head.size, etag: head.etag, uploaded: head.uploaded, body: null },
+      };
+    }
   }
 
   let counted: boolean | null = null;

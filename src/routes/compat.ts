@@ -95,6 +95,7 @@ register(api, 'get', '/share/download', compat(async (c) => {
     rangeHeader: c.req.header('range'),
     ifRange: c.req.header('if-range'),
     continuation: c.req.query('cont') === '1',
+    allowOssRedirect: true,
     defer: (task) => {
       void deferTask(c, task);
     },
@@ -102,11 +103,12 @@ register(api, 'get', '/share/download', compat(async (c) => {
   if (lookup.status === 'rangeNotSatisfiable') return rangeNotSatisfiableResponse(lookup.file.size);
   if (lookup.status === 'notFound') return compatFail(c, 404, MESSAGES.notFound);
   if (lookup.status === 'maxExceeded') return compatFail(c, 403, MESSAGES.maxExceeded);
-  if (!isHead && !lookup.range) {
-    const store = storeForBackend(c.env, lookup.file.storage);
-    if (store.kind === 'oss') {
-      const direct = await store.presignGet(fileKey(lookup.file.code));
-      if (direct) return new Response(null, { status: 302, headers: { Location: direct, 'Cache-Control': 'no-store' } });
+  if (!isHead && !lookup.range && lookup.file.storage === 'oss' && lookup.obj.body === null) {
+    const direct = await storeForBackend(c.env, 'oss').presignGet(fileKey(lookup.file.code), {
+      filename: lookup.file.filename,
+    });
+    if (direct) {
+      return new Response(null, { status: 302, headers: { Location: direct, 'Cache-Control': 'no-store' } });
     }
   }
   return buildDownloadResponse(lookup.file, lookup.obj, isHead, lookup.range);
