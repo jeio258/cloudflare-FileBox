@@ -1,5 +1,11 @@
 # 更新日志
 
+## 2.2.1
+
+- 移动端首屏：样式改为构建期压缩后内联，首页 HTML 减少约 3.6KB；首页脚本在 `<head>` 中预加载并提升优先级。
+- 移动端渲染：第二张卡片启用 `content-visibility: auto` 延迟渲染；按钮与输入控件加 `touch-action: manipulation`，去除点击高亮与文字缩放。
+- 构建：`build:client` 同时生成压缩样式 `src/templates/style.min.ts`。
+
 ## 2.2.0
 
 - 统一对象存储配置为一套 `S3_*` 变量：`S3_ENDPOINT`、`S3_BUCKET`、`S3_REGION`、`S3_ACCESS_KEY_ID`、`S3_ACCESS_KEY_SECRET`，OSS 与 R2 共用同一套 S3 客户端。

@@ -215,6 +215,7 @@ ${codeBoxes({ groupId: 'textCodeBoxes', hiddenId: 'textCode', name: 'code', aria
     false,
     opts.wallpaperUrl ?? '',
     'Cloudflare FileBox：上传文件或文本，生成 5 位取件码，凭取件码下载。',
+    `<link rel="preload" as="script" href="/static/home.js?v=${HOME_JS_HASH}" fetchpriority="high">`,
   );
 }
 

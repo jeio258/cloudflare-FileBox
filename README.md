@@ -5,7 +5,7 @@
 ## 架构
 
 - 页面：`GET /`、`/r/:code`、`/admin`、`/admin/settings`
-- 静态资源：样式内联在 HTML；`/static/home.js` 带内容哈希并长期不可变缓存；首页走边缘缓存（30s，SWR 300s）
+- 静态资源：样式构建期压缩后内联在 HTML；`/static/home.js` 带内容哈希、预加载并长期不可变缓存；首页走边缘缓存（30s，SWR 300s）
 - 控制面：Hono 路由运行在 Worker / Pages Functions
 - 数据库：D1 保存文件记录、上传会话、分片、下载 token、配置与限流
 - 对象存储：

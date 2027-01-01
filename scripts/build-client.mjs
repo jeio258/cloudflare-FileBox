@@ -43,6 +43,37 @@ try {
   rmSync(tmpDir, { recursive: true, force: true });
 }
 
+const styleBundle = await build({
+  entryPoints: [resolve(root, 'src/templates/style.ts')],
+  bundle: true,
+  write: false,
+  format: 'esm',
+  platform: 'node',
+  target: 'node18',
+  logLevel: 'silent',
+});
+if (styleBundle.errors.length) process.exit(1);
+const styleCode = Buffer.from(styleBundle.outputFiles[0].contents).toString('base64');
+const styleMod = await import(`data:text/javascript;base64,${styleCode}`);
+if (typeof styleMod.STYLE !== 'string' || !styleMod.STYLE.trim()) {
+  throw new Error('src/templates/style.ts 未导出非空的 STYLE');
+}
+const styleMin = (
+  await transform(styleMod.STYLE, {
+    loader: 'css',
+    minify: true,
+    target: 'es2020',
+    legalComments: 'none',
+  })
+).code.trim();
+writeFileSync(
+  resolve(root, 'src/templates/style.min.ts'),
+  `export const STYLE_MIN = ${JSON.stringify(styleMin)};\n`,
+);
+console.log(
+  `[build:client] style ${Buffer.byteLength(styleMod.STYLE)}B → ${Buffer.byteLength(styleMin)}B，已生成 src/templates/style.min.ts`,
+);
+
 const literal = JSON.stringify(homeJsMin)
   .replace(/\u2028/g, '\\u2028')
   .replace(/\u2029/g, '\\u2029');

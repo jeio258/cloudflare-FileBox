@@ -81,7 +81,9 @@ export const STYLE = `
 html, body {
   background-color: var(--color-paper);
 }
+html { -webkit-text-size-adjust: 100%; }
 body {
+  -webkit-tap-highlight-color: transparent;
   font-family: var(--font-body);
   color: var(--color-ink);
   min-height: 100vh;
@@ -823,6 +825,8 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 }
 
 @media (max-width: 719px) {
+  .btn, .tab, .code-box, .dz, .extra > summary, .header-actions a, .chip-remove { touch-action: manipulation; }
+  .card + .card { content-visibility: auto; contain-intrinsic-size: auto 420px; }
   .card {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
