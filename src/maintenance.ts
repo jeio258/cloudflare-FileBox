@@ -41,7 +41,6 @@ export async function runMaintenance(env: Env): Promise<MaintenanceReport> {
         expiredFiles += bucket.codes.length;
       } catch (e) {
         errors.push(`expired:${String(e)}`);
-        break;
       }
     }
     if (errors.length) break;

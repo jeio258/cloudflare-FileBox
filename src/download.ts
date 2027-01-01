@@ -14,7 +14,7 @@ import {
   getDownloadToken,
   incrementDownloads,
 } from './db';
-import { storageFor } from './storage';
+import { presignAvailable, storageFor } from './storage';
 import { enforceRate } from './rate';
 import { errorPage } from './templates/pages';
 
@@ -57,16 +57,18 @@ export async function downloadResponse(env: Env, request: Request, code: string)
     return new Response(file.textBody, { headers: baseHeaders });
   }
 
+  if (file.storage === 'oss' && !presignAvailable(env, 'oss')) {
+    return errorHtml(MESSAGES.notFound, '该文件所在存储未配置', 404);
+  }
   const store = storageFor(env, file.storage);
-  if (store.kind === 'oss') {
-    const url = await store.presignGet(fileKey(code), file.filename, 3600);
-    if (!url) return errorHtml(MESSAGES.operationFailed, '无法生成下载地址', 500);
+  const direct = await store.presignGet(fileKey(code), file.filename, 3600);
+  if (direct) {
     if (!(await incrementDownloads(env.DB, code))) {
       return errorHtml(MESSAGES.maxExceeded, '该文件的下载次数已用完', 403);
     }
     return new Response(null, {
       status: 302,
-      headers: { Location: url, 'Cache-Control': 'no-store' },
+      headers: { Location: direct, 'Cache-Control': 'no-store' },
     });
   }
 
@@ -88,12 +90,11 @@ export async function streamResponse(env: Env, request: Request, code: string): 
   }
   const file = await getActiveFileByCode(env.DB, code);
   if (!file) return new Response('Not Found', { status: 404 });
-  if (file.storage !== 'r2') {
-    const location = await storageFor(env, file.storage).presignGet(fileKey(code), file.filename, 600);
-    return location
-      ? new Response(null, { status: 302, headers: { Location: location } })
-      : new Response('Not Found', { status: 404 });
+  if (file.storage === 'oss' && !presignAvailable(env, 'oss')) {
+    return new Response('Not Found', { status: 404 });
   }
+  const location = await storageFor(env, file.storage).presignGet(fileKey(code), file.filename, 600);
+  if (location) return new Response(null, { status: 302, headers: { Location: location } });
   const isHead = request.method === 'HEAD';
   const key = fileKey(code);
   let range = parseByteRange(request.headers.get('range'), file.size);

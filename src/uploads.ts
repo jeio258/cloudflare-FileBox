@@ -35,7 +35,7 @@ import {
 import { assertUploadAllowed } from './auth';
 import { assertTurnstile } from './turnstile';
 import { enforceRate } from './rate';
-import { primaryStorageKind, storageFor } from './storage';
+import { presignAvailable, primaryStorageKind, storageFor } from './storage';
 
 function jsonBody(request: Request): Promise<Record<string, unknown>> {
   return readRequestBytes(request, 64 * 1024, (max) => MESSAGES.bodyTooLarge(Math.floor(max / 1024)))
@@ -103,7 +103,7 @@ export async function planUpload(env: Env, request: Request): Promise<UploadPlan
     let uploadUrl: string | undefined;
     let parts: { partNumber: number; url: string }[] | undefined;
     try {
-      if (kind === 'oss') {
+      if (presignAvailable(env, kind)) {
         if (size <= CHUNK_SIZE) {
           mode = 'single';
           uploadUrl = (await store.presignPut(key, 3600)) ?? undefined;
@@ -172,10 +172,16 @@ export async function uploadR2Part(env: Env, uploadId: string, index: number, re
     const declared = Number(rawLength);
     if (declared !== expected) throw new HttpError(422, MESSAGES.uploadPartMismatch);
   }
-  const data = await readRequestBytes(request, expected, MESSAGES.uploadPartTooLarge);
-  if (data.byteLength !== expected) throw new HttpError(422, MESSAGES.uploadPartMismatch);
+  let body: ReadableStream | Uint8Array;
+  if (rawLength !== null && Number(rawLength) === expected && request.body) {
+    body = request.body;
+  } else {
+    const data = await readRequestBytes(request, expected, MESSAGES.uploadPartTooLarge);
+    if (data.byteLength !== expected) throw new HttpError(422, MESSAGES.uploadPartMismatch);
+    body = data;
+  }
   const store = storageFor(env, 'r2');
-  const etag = await store.uploadR2Part(fileKey(session.code), session.remoteUploadId, index + 1, data);
+  const etag = await store.uploadR2Part(fileKey(session.code), session.remoteUploadId, index + 1, body);
   await saveUploadPart(env.DB, session.id, index, etag);
   return { ok: true, index, etag };
 }
@@ -187,31 +193,26 @@ export async function completeUpload(env: Env, uploadId: string, request: Reques
   const store = storageFor(env, session.storage);
   const key = fileKey(session.code);
 
-  if (session.storage === 'oss' && session.mode === 'multipart') {
+  if (session.mode === 'multipart') {
     const rawParts = Array.isArray(body.parts) ? body.parts : [];
-    const parts: { partNumber: number; etag: string }[] = [];
-    for (const item of rawParts) {
-      if (!item || typeof item !== 'object') continue;
-      const rec = item as Record<string, unknown>;
-      const partNumber = Number(rec.partNumber);
-      const etag = typeof rec.etag === 'string' ? rec.etag.trim() : '';
-      if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > session.totalParts || !etag) {
-        throw new HttpError(422, MESSAGES.uploadPartInvalid);
+    let parts: { partNumber: number; etag: string }[] = [];
+    if (rawParts.length) {
+      for (const item of rawParts) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const partNumber = Number(rec.partNumber);
+        const etag = typeof rec.etag === 'string' ? rec.etag.trim() : '';
+        if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > session.totalParts || !etag) {
+          throw new HttpError(422, MESSAGES.uploadPartInvalid);
+        }
+        parts.push({ partNumber, etag });
       }
-      parts.push({ partNumber, etag });
+    } else {
+      const saved = await listUploadParts(env.DB, session.id);
+      parts = saved.map((p) => ({ partNumber: p.index + 1, etag: p.etag }));
     }
     if (parts.length !== session.totalParts) throw new HttpError(422, MESSAGES.uploadPartMissing(parts.length + 1));
     parts.sort((a, b) => a.partNumber - b.partNumber);
-    await store.completeMultipart(key, session.remoteUploadId, parts);
-  } else if (session.storage === 'r2') {
-    const saved = await listUploadParts(env.DB, session.id);
-    if (saved.length !== session.totalParts) {
-      const have = new Set(saved.map((p) => p.index));
-      for (let i = 0; i < session.totalParts; i++) {
-        if (!have.has(i)) throw new HttpError(422, MESSAGES.uploadPartMissing(i + 1));
-      }
-    }
-    const parts = saved.map((p) => ({ partNumber: p.index + 1, etag: p.etag })).sort((a, b) => a.partNumber - b.partNumber);
     await store.completeMultipart(key, session.remoteUploadId, parts);
   }
 
@@ -304,10 +305,10 @@ export async function saveThumb(env: Env, code: string, request: Request): Promi
 export async function thumbResponse(env: Env, code: string): Promise<Response | null> {
   const file = await getActiveFileByCode(env.DB, code);
   if (!file || !file.hasThumb) return null;
+  if (file.storage === 'oss' && !presignAvailable(env, 'oss')) return null;
   const store = storageFor(env, file.storage);
-  if (store.kind === 'oss') {
-    const url = await store.presignGet(thumbKey(code), undefined, 3600);
-    if (!url) return null;
+  const url = await store.presignGet(thumbKey(code), undefined, 3600);
+  if (url) {
     return new Response(null, { status: 302, headers: { Location: url, 'Cache-Control': 'private, max-age=3600' } });
   }
   const obj = await store.getR2(thumbKey(code));

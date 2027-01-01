@@ -390,11 +390,11 @@ const HOME_SCRIPT = `
         var uploadId = plan.uploadId;
         var completeBody = {};
         var chain = Promise.resolve();
-        if (plan.storage === 'oss' && plan.mode === 'single') {
+        if (plan.mode === 'single' && plan.uploadUrl) {
           chain = withRetry(function () {
             return xhrRequest('PUT', plan.uploadUrl, file, {}, onProgress);
           }, attempts);
-        } else if (plan.storage === 'oss' && plan.mode === 'multipart') {
+        } else if (plan.parts && plan.parts.length) {
           var parts = plan.parts || [];
           var total = plan.totalParts;
           var partSize = plan.partSize;

@@ -83,7 +83,10 @@ export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
         if (!file.isText) {
           const keys = [fileKey(file.code)];
           if (file.hasThumb) keys.push(thumbKey(file.code));
-          await storageFor(c.env, file.storage).delete(keys).catch(() => {});
+          try {
+            await storageFor(c.env, file.storage).delete(keys);
+          } catch {
+          }
         }
         await deleteFileRow(c.env.DB, id);
       }

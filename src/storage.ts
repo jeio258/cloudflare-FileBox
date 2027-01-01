@@ -1,5 +1,5 @@
 import type { Env, StorageKind } from './types';
-import { createOssClient, ossConfigOf, type OssClient } from './oss';
+import { createS3Client, s3ConfigOf, type S3Client, type S3Config } from './s3';
 
 export interface StoredObjectHead {
   size: number;
@@ -15,7 +15,7 @@ export interface Storage {
   initMultipart(key: string, contentType: string): Promise<string>;
   completeMultipart(key: string, uploadId: string, parts: { partNumber: number; etag: string }[]): Promise<void>;
   abortMultipart(key: string, uploadId: string): Promise<void>;
-  uploadR2Part(key: string, uploadId: string, partNumber: number, body: ArrayBuffer | Uint8Array): Promise<string>;
+  uploadR2Part(key: string, uploadId: string, partNumber: number, body: ReadableStream | ArrayBuffer | Uint8Array): Promise<string>;
   put(key: string, body: string | ArrayBuffer | ArrayBufferView, contentType: string): Promise<void>;
   head(key: string): Promise<StoredObjectHead | null>;
   delete(keys: string[]): Promise<void>;
@@ -23,19 +23,23 @@ export interface Storage {
   getR2(key: string, range?: { offset: number; length: number }): Promise<R2ObjectBody | null>;
 }
 
-export function primaryStorageKind(env: Env): StorageKind {
-  const forced = env.STORAGE_BACKEND?.trim().toLowerCase();
-  if (forced === 'r2') return 'r2';
-  if (forced === 'oss' && ossConfigOf(env)) return 'oss';
-  return ossConfigOf(env) ? 'oss' : 'r2';
+export function s3For(env: Env, kind: StorageKind): S3Config | null {
+  const cfg = s3ConfigOf(env);
+  return cfg && cfg.kind === kind ? cfg : null;
 }
 
-function ossStorage(env: Env): Storage {
-  const cfg = ossConfigOf(env);
-  if (!cfg) throw new Error('OSS not configured');
-  const client: OssClient = createOssClient(cfg);
+export function primaryStorageKind(env: Env): StorageKind {
+  return s3ConfigOf(env)?.kind ?? 'r2';
+}
+
+export function presignAvailable(env: Env, kind: StorageKind): boolean {
+  return Boolean(s3For(env, kind));
+}
+
+function s3Storage(kind: StorageKind, cfg: S3Config): Storage {
+  const client: S3Client = createS3Client(cfg);
   return {
-    kind: 'oss',
+    kind,
     presignPut: (key, expires) => client.presignPut(key, expires),
     presignGet: (key, filename, expires) => client.presignGet(key, filename, expires),
     presignPart: (key, uploadId, partNumber, expires) => client.presignPart(key, uploadId, partNumber, expires),
@@ -43,7 +47,7 @@ function ossStorage(env: Env): Storage {
     completeMultipart: (key, uploadId, parts) => client.completeMultipart(key, uploadId, parts),
     abortMultipart: (key, uploadId) => client.abortMultipart(key, uploadId),
     uploadR2Part: async () => {
-      throw new Error('R2 part upload not available on OSS');
+      throw new Error('R2 part upload not available in S3 mode');
     },
     put: (key, body, contentType) => client.put(key, body, contentType),
     head: (key) => client.head(key),
@@ -53,7 +57,7 @@ function ossStorage(env: Env): Storage {
   };
 }
 
-function r2Storage(env: Env): Storage {
+function r2BindingStorage(env: Env): Storage {
   const bucket = env.FILE_STORE;
   return {
     kind: 'r2',
@@ -82,7 +86,7 @@ function r2Storage(env: Env): Storage {
       return part.etag;
     },
     put: async (key, body, contentType) => {
-      const raw = typeof body === 'string' ? body : body as ArrayBuffer | ArrayBufferView;
+      const raw = typeof body === 'string' ? body : (body as ArrayBuffer | ArrayBufferView);
       await bucket.put(key, raw as unknown as Parameters<R2Bucket['put']>[1], { httpMetadata: { contentType } });
     },
     head: async (key) => {
@@ -108,9 +112,13 @@ function r2Storage(env: Env): Storage {
 }
 
 export function storageFor(env: Env, kind: StorageKind): Storage {
-  return kind === 'oss' ? ossStorage(env) : r2Storage(env);
+  const cfg = s3For(env, kind);
+  if (cfg) return s3Storage(kind, cfg);
+  if (kind === 'oss') throw new Error('OSS not configured');
+  return r2BindingStorage(env);
 }
 
 export function primaryStorage(env: Env): Storage {
   return storageFor(env, primaryStorageKind(env));
 }
+

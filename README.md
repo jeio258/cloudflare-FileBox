@@ -1,6 +1,6 @@
 # Cloudflare FileBox
 
-文件与文本临时分享服务，运行在 Cloudflare Workers 或 Cloudflare Pages 上。页面与交互保留 Web UI，后端采用控制面与对象存储数据面分离的结构：Worker/Pages 只处理鉴权、取件码、元数据和下载计数，文件上传下载直接对接 OSS。
+文件与文本临时分享服务，运行在 Cloudflare Workers 或 Cloudflare Pages 上。页面与交互保留 Web UI，后端采用控制面与对象存储数据面分离的结构：Worker/Pages 只处理鉴权、取件码、元数据和下载计数，文件上传下载直接对接 S3 兼容对象存储（阿里云 OSS 或 Cloudflare R2）。
 
 ## 架构
 
@@ -9,24 +9,25 @@
 - 控制面：Hono 路由运行在 Worker / Pages Functions
 - 数据库：D1 保存文件记录、上传会话、分片、下载 token、配置与限流
 - 对象存储：
-  - 配齐 `OSS_BUCKET`、`OSS_REGION`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` 时固定使用阿里云 OSS
-  - 未配置 OSS 时使用 R2
-  - 不再做 R2/OSS 测速与自动切换
+  - 配齐 `S3_ENDPOINT`、`S3_BUCKET`、`S3_REGION`、`S3_ACCESS_KEY_ID`、`S3_ACCESS_KEY_SECRET` 时使用该 S3 兼容存储
+  - 按端点自动识别：`*.r2.cloudflarestorage.com` 视为 R2，其余视为阿里云 OSS
+  - 未配置时回退 R2 绑定分片上传与 Worker 流式下载
+  - 不做多后端测速与自动切换
 - 上传：
   - `POST /api/uploads/plan` 创建上传会话并返回预签名上传信息
-  - 小文件单 PUT 直传 OSS；大文件按 8MiB 分片预签名直传，直接返回全部分片 URL
+  - 小文件单 PUT 直传；大文件按 8MiB 分片预签名直传，直接返回全部分片 URL
   - `POST /api/uploads/:id/complete` 完成并校验大小
-  - R2 部署通过 Worker 分片接口上传
+  - 未配置 S3 时通过 Worker 分片接口上传
 - 下载：
   - 页面只保留原生链接 `<a href="/api/download/:code">`
   - `GET /api/download/:code` 原子计数一次
-  - OSS 返回 302 到带附件文件名的预签名直链
-  - R2 返回 302 到带短期 token 的 `/api/stream/:code`，后续 Range/重试不重复计数
+  - 配置 S3 时返回 302 到带附件文件名的预签名直链
+  - 未配置 S3 时返回 302 到带短期 token 的 `/api/stream/:code`，后续 Range/重试不重复计数
   - 无网页内下载、Blob 拼接或前端下载进度
 
 ## 功能
 
-- 文件上传：单文件上限后台可调，默认 300MB；超过 8MiB 自动 OSS 分片直传
+- 文件上传：单文件上限后台可调，默认 300MB；超过 8MiB 自动分片直传
 - 文本分享：最多 512KB，内容保存在 D1，取件页直接显示
 - 取件码：5 位数字，支持自动生成与自定义
 - 下载：浏览器原生下载到本地，支持 Range 与限次下载，一次点击只计一次
@@ -47,10 +48,11 @@ npm install
 npx wrangler d1 create filecodebox-db
 npx wrangler r2 bucket create filecodebox-apac
 npx wrangler secret put ADMIN_PASSWORD
-npx wrangler secret put OSS_BUCKET
-npx wrangler secret put OSS_REGION
-npx wrangler secret put OSS_ACCESS_KEY_ID
-npx wrangler secret put OSS_ACCESS_KEY_SECRET
+npx wrangler secret put S3_ENDPOINT
+npx wrangler secret put S3_BUCKET
+npx wrangler secret put S3_REGION
+npx wrangler secret put S3_ACCESS_KEY_ID
+npx wrangler secret put S3_ACCESS_KEY_SECRET
 npm run deploy
 ```
 
@@ -66,7 +68,7 @@ npx wrangler pages deploy dist-pages --project-name cloudflare-filebox
 
 Pages 没有独立 Cron，清理在请求处理中触发，每个部署实例最多 30 分钟执行一次，D1 中的 `maintenance_at` 锁保证多实例不重复执行。
 
-OSS Bucket 需配置 CORS：来源为站点域名，方法包含 `GET/POST/PUT/HEAD/DELETE`，允许 Headers `*`，暴露 Headers `ETag`。RAM 子账号需具备 PutObject、GetObject、DeleteObject、ListObjects、分片相关权限。
+使用预签名直传时，Bucket 需配置 CORS：来源为站点域名，方法包含 `GET/POST/PUT/HEAD/DELETE`，允许 Headers `*`，暴露 Headers `ETag`。RAM 子账号或 R2 API 令牌需具备 PutObject、GetObject、DeleteObject、ListObjects 与分片相关权限。
 
 ## 环境变量
 
@@ -75,12 +77,13 @@ OSS Bucket 需配置 CORS：来源为站点域名，方法包含 `GET/POST/PUT/H
 | `ADMIN_PASSWORD` | 是 | 管理员密码 |
 | `TURNSTILE_SITE_KEY` | 否 | Turnstile 站点键 |
 | `TURNSTILE_SECRET` | 否 | Turnstile 密钥 |
-| `OSS_BUCKET` | 条件必需 | OSS Bucket，与另三项齐备时启用 OSS |
-| `OSS_REGION` | 条件必需 | OSS 地域，例如 `cn-guangzhou` |
-| `OSS_ACCESS_KEY_ID` | 条件必需 | RAM 子账号 AccessKey ID |
-| `OSS_ACCESS_KEY_SECRET` | 条件必需 | RAM 子账号 AccessKey Secret |
-| `OSS_ENDPOINT` | 否 | 默认 `https://<bucket>.oss-<region>.aliyuncs.com` |
-| `STORAGE_BACKEND` | 否 | 新上传使用哪个后端：`r2` / `oss`；不填时配齐 OSS 用 OSS，否则 R2 |
+| `S3_ENDPOINT` | 条件必需 | S3 兼容端点，如 `https://<bucket>.oss-<region>.aliyuncs.com` 或 `https://<account>.r2.cloudflarestorage.com` |
+| `S3_BUCKET` | 条件必需 | Bucket 名称 |
+| `S3_REGION` | 条件必需 | 签名地域，OSS 如 `cn-guangzhou`，R2 填 `auto` |
+| `S3_ACCESS_KEY_ID` | 条件必需 | Access Key ID |
+| `S3_ACCESS_KEY_SECRET` | 条件必需 | Access Key Secret |
+
+五项齐备时启用 S3 预签名直传与直链下载；未配置时回退 R2 绑定分片上传与 Worker 流式下载。
 
 运行配置保存在 D1 的 `settings` 表，在管理后台系统设置页修改。
 
@@ -97,14 +100,14 @@ OSS Bucket 需配置 CORS：来源为站点域名，方法包含 `GET/POST/PUT/H
 | GET / POST | `/admin/logout` | 登出 |
 | POST | `/admin/delete/:id` | 删除文件 |
 | POST | `/admin/cleanup` | 清理过期文件 |
-| POST | `/api/uploads/plan` | 创建上传会话，返回 OSS 直传或分片信息 |
+| POST | `/api/uploads/plan` | 创建上传会话，返回预签名直传或分片信息 |
 | PUT | `/api/uploads/:id/parts/:index` | R2 分片上传 |
 | POST | `/api/uploads/:id/complete` | 完成上传 |
 | POST | `/api/uploads/:id/abort` | 取消上传 |
 | POST | `/api/text` | 上传文本，303 跳转到取件页 |
 | GET / POST | `/api/thumb/:code` | 读取或上传缩略图 |
 | GET / HEAD | `/api/download/:code` | 下载入口，一次点击计一次 |
-| GET / HEAD | `/api/stream/:code` | R2 下载流，token 校验，不计数 |
+| GET / HEAD | `/api/stream/:code` | 未配置 S3 时的下载流，token 校验，不计数 |
 | GET | `/api/health` | 运行状态 |
 | GET | `/static/home.js` | 上传交互脚本（带哈希长期缓存） |
 
@@ -112,8 +115,8 @@ OSS Bucket 需配置 CORS：来源为站点域名，方法包含 `GET/POST/PUT/H
 
 - `files`：文件与文本记录
 - `uploads`：上传会话
-- `upload_parts`：R2 分片 ETag
-- `download_tokens`：R2 下载 token
+- `upload_parts`：Worker 分片上传 ETag
+- `download_tokens`：Worker 下载 token
 - `settings`：运行配置与维护锁
 - `rate_limits`：限流计数
 
@@ -123,10 +126,11 @@ OSS Bucket 需配置 CORS：来源为站点域名，方法包含 `GET/POST/PUT/H
 entries/pages.ts        Pages 入口与请求触发清理
 src/index.ts            Hono 应用与 Workers scheduled
 src/routes/             页面、上传下载接口、管理后台
-src/storage.ts          OSS/R2 存储适配
-src/oss.ts              阿里云 OSS S3 兼容客户端
+src/storage.ts          存储适配（S3 客户端 / R2 绑定回退）
+src/s3.ts               S3 兼容客户端（OSS 与 R2 共用）
+src/sigv4.ts            SigV4 签名与预签名
 src/uploads.ts          上传会话与完成逻辑
-src/download.ts         下载计数、302 与 R2 流
+src/download.ts         下载计数、302 与回退流
 src/db.ts               D1 表结构与数据访问
 src/maintenance.ts      过期文件、会话、token 清理
 src/templates/          页面模板与交互脚本

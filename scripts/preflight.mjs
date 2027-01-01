@@ -20,13 +20,13 @@ if (!names.includes('ADMIN_PASSWORD')) {
 } else {
   console.log('[preflight] Secret ADMIN_PASSWORD 已配置');
 }
-const OSS_KEYS = ['OSS_BUCKET', 'OSS_REGION', 'OSS_ACCESS_KEY_ID', 'OSS_ACCESS_KEY_SECRET'];
-const ossPresent = OSS_KEYS.filter((k) => names.includes(k));
-if (ossPresent.length === OSS_KEYS.length) {
-  console.log('[preflight] OSS 四项 Secret 齐备：新上传与下载直连 OSS，R2 仅处理旧记录与无 OSS 部署');
-} else if (ossPresent.length > 0) {
-  warn(`OSS Secret 不齐（已有 ${ossPresent.join(', ')}）：当前使用 R2 存储`);
+const S3_KEYS = ['S3_ENDPOINT', 'S3_BUCKET', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_ACCESS_KEY_SECRET'];
+const s3Present = S3_KEYS.filter((k) => names.includes(k));
+if (s3Present.length === S3_KEYS.length) {
+  console.log('[preflight] S3 五项 Secret 齐备：上传下载走 S3 预签名直传与直链');
+} else if (s3Present.length > 0) {
+  warn(`S3 Secret 不齐（已有 ${s3Present.join(', ')}）：回退 R2 绑定分片上传与 Worker 流式下载`);
 } else {
-  console.log('[preflight] 当前存储后端：R2');
+  console.log('[preflight] 未配置 S3 Secret：使用 R2 绑定上传与下载');
 }
 console.log('[preflight] 部署后访问 /api/health 查看存储后端与运行状态');

@@ -1,5 +1,6 @@
 import type { Context } from 'hono';
 import type { Env, FileFilters } from './types';
+import { s3Origin } from './s3';
 
 type Ctx = Context<{ Bindings: Env }>;
 
@@ -16,22 +17,8 @@ const BASELINE_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
 };
 
-function ossOrigin(env?: Env): string {
-  if (!env) return '';
-  const bucket = env.OSS_BUCKET?.trim();
-  const rawRegion = env.OSS_REGION?.trim();
-  if (!bucket || !rawRegion) return '';
-  const region = rawRegion.startsWith('oss-') ? rawRegion : `oss-${rawRegion}`;
-  const endpoint = (env.OSS_ENDPOINT?.trim() || `https://${bucket}.${region}.aliyuncs.com`).replace(/\/+$/, '');
-  try {
-    return new URL(endpoint).origin;
-  } catch {
-    return '';
-  }
-}
-
 function cspOf(env?: Env): string {
-  const origin = ossOrigin(env);
+  const origin = s3Origin(env);
   const connect = ["'self'", 'https://cloudflareinsights.com', 'https://challenges.cloudflare.com'];
   const img = ["'self'", 'data:', 'blob:', 'https:', 'https://t.alcy.cc', 'https://q1.qlogo.cn'];
   if (origin) {

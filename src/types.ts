@@ -6,12 +6,11 @@ export interface Env {
   ADMIN_PASSWORD?: string;
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET?: string;
-  OSS_BUCKET?: string;
-  OSS_REGION?: string;
-  OSS_ACCESS_KEY_ID?: string;
-  OSS_ACCESS_KEY_SECRET?: string;
-  OSS_ENDPOINT?: string;
-  STORAGE_BACKEND?: string;
+  S3_ENDPOINT?: string;
+  S3_BUCKET?: string;
+  S3_REGION?: string;
+  S3_ACCESS_KEY_ID?: string;
+  S3_ACCESS_KEY_SECRET?: string;
 }
 
 export interface FileRecord {

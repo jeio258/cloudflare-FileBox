@@ -1,5 +1,19 @@
 # 更新日志
 
+## 2.2.0
+
+- 统一对象存储配置为一套 `S3_*` 变量：`S3_ENDPOINT`、`S3_BUCKET`、`S3_REGION`、`S3_ACCESS_KEY_ID`、`S3_ACCESS_KEY_SECRET`，OSS 与 R2 共用同一套 S3 客户端。
+- 按端点自动识别后端：`*.r2.cloudflarestorage.com` 视为 R2，其余视为 OSS；`S3_REGION` 为 `auto` 时按 R2 签名，否则按 `oss-<region>` 签名。
+- 删除 `OSS_*`、`R2_*`、`STORAGE_BACKEND` 变量与 `src/oss.ts`，签名与客户端分别收敛到 `src/sigv4.ts`、`src/s3.ts`。
+- 未配置 `S3_*` 时自动回退 R2 绑定分片上传与 Worker 流式下载。
+
+## 2.1.0
+
+- R2 支持 S3 预签名直传与直链下载：单文件 PUT 直传、8MiB 分片 PUT 直传、下载 302 到带附件文件名的预签名直链，不再经 Worker 转发字节。
+- 新增 `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`（可选 `R2_ENDPOINT`）；未配置时 R2 自动回退 Worker 分片上传与 token 流式下载。
+- R2 分片上传在 Worker 回退路径下改为流式转发，不再整片缓冲。
+- OSS 与 R2 共用 `src/sigv4.ts` 签名实现；CSP 自动放行 R2 S3 端点。
+
 ## 2.0.2
 
 - 移动端页面加载：样式改为内联进 HTML，不再有阻塞渲染的外部 CSS 请求；外部图标从 50KB 降为 3.6KB；移动端/省流/慢网不加载默认随机壁纸（省约 260KB），自定义壁纸不受影响。
