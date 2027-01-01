@@ -1,5 +1,4 @@
 import type { FileRecord } from '../types';
-import { displayFilename } from '../files';
 import {
   ADMIN_PAGE_SIZE,
   CODE_LENGTH,
@@ -15,6 +14,17 @@ import { CODE_GROUPS_SCRIPT } from './home-script';
 import { HOME_JS_MIN } from './home-script.min';
 
 const card = (inner: string) => `<div class="card">${inner}</div>`;
+
+function displayFilename(file: {
+  isText: boolean;
+  maxDownloads: number;
+  downloadCount: number;
+  filename: string;
+}): string {
+  return file.isText && file.maxDownloads >= 0 && file.downloadCount >= file.maxDownloads
+    ? '***'
+    : file.filename;
+}
 
 function pageNav(): string {
   return `<a href="/?send=1">发件</a>
@@ -155,7 +165,7 @@ ${codeBoxes({ groupId: 'fileCodeBoxes', hiddenId: 'fileCode', name: 'code', aria
     </div>
 
     <div id="tab-text" class="tab-panel">
-      <form action="/api/upload/text" method="post" onsubmit="return prepareTextSubmit(event)">
+      <form action="/api/text" method="post" onsubmit="return prepareTextSubmit(event)">
         <input type="hidden" name="cf-turnstile-response" id="textTurnstileToken">
         <div class="input-group">
           <label for="textInput" class="sr-only">文本内容</label>
@@ -293,17 +303,7 @@ export function filePage(
           ${content}
           ${copyBtn}
         </div>
-        ${fileMeta(file)}
-        <script>
-        function copyAllText(el) {
-          var box = document.getElementById('textContent');
-          navigator.clipboard.writeText(box ? box.textContent : '').then(function () {
-            var s = el.querySelector('span');
-            s.textContent = '已复制';
-            setTimeout(function () { s.textContent = '复制全文'; }, 1500);
-          });
-        }
-        </script>`;
+        ${fileMeta(file)}`;
     return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl, '凭取件码下载文件或查看文本。');
   }
 
@@ -312,104 +312,9 @@ export function filePage(
         <div class="share-title">${escapeHtml(displayFilename(file))}</div>
         <div class="command-box" style="align-items:center;justify-content:center">
           ${file.hasThumb ? `<img class="thumb" src="/api/thumb/${file.code}" alt="预览" loading="lazy">` : fileIconSvg()}
-          <a id="dlBtn" href="/api/download/${escapeHtml(file.code)}" class="btn btn-primary btn-auto" data-code="${escapeHtml(file.code)}" data-size="${file.size}" data-storage="${file.storage}" data-limited="${file.maxDownloads >= 0 ? '1' : '0'}" data-filename="${escapeHtml(displayFilename(file))}">下载文件</a>
+          <a id="dlBtn" href="/api/download/${escapeHtml(file.code)}" class="btn btn-primary btn-auto">下载文件</a>
         </div>
-        ${fileMeta(file)}
-        <script>
-        (function () {
-          var link = document.getElementById('dlBtn');
-          if (!link) return;
-          var mobile = (window.matchMedia && window.matchMedia('(max-width: 640px)').matches) || /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent || '');
-          if (!mobile || link.getAttribute('data-storage') === 'oss' || link.getAttribute('data-limited') === '1') return;
-          var code = link.getAttribute('data-code') || '';
-          var size = parseInt(link.getAttribute('data-size') || '0', 10) || 0;
-          var filename = link.getAttribute('data-filename') || ('file-' + code);
-          var CHUNK = 1024 * 1024;
-          var CONC = 3;
-          var RETRY = 4;
-          link.addEventListener('click', function (e) {
-            if (size <= 0) return;
-            e.preventDefault();
-            if (link.getAttribute('data-busy') === '1') return;
-            link.setAttribute('data-busy', '1');
-            var total = Math.ceil(size / CHUNK);
-            var parts = new Array(total);
-            var next = 0;
-            var loaded = 0;
-            var failed = false;
-            var label = link.textContent;
-            function progress() {
-              var pct = Math.min(99, Math.round((loaded / size) * 100));
-              link.textContent = '下载中 ' + pct + '%';
-            }
-            function fetchPart(index, attempt) {
-              var start = index * CHUNK;
-              var end = Math.min(size - 1, start + CHUNK - 1);
-              var ctrl = new AbortController();
-              var timer = setTimeout(function () { ctrl.abort(); }, 30000);
-              var url = '/api/download/' + encodeURIComponent(code) + (index > 0 ? '?cont=1' : '');
-              return fetch(url, {
-                headers: { Range: 'bytes=' + start + '-' + end },
-                cache: 'no-store',
-                signal: ctrl.signal
-              }).then(function (res) {
-                clearTimeout(timer);
-                if (res.status !== 206 && res.status !== 200) throw new Error('HTTP ' + res.status);
-                return res.arrayBuffer();
-              }, function (err) {
-                clearTimeout(timer);
-                throw err;
-              }).then(function (buf) {
-                parts[index] = new Uint8Array(buf);
-                loaded += buf.byteLength;
-                progress();
-              }).catch(function (err) {
-                if (failed || attempt >= RETRY) throw err;
-                return new Promise(function (resolve) { setTimeout(resolve, 500 * (attempt + 1)); }).then(function () {
-                  return fetchPart(index, attempt + 1);
-                });
-              });
-            }
-            function worker() {
-              if (failed || next >= total) return Promise.resolve();
-              var index = next++;
-              return fetchPart(index, 0).then(worker, function (err) {
-                failed = true;
-                throw err;
-              });
-            }
-            progress();
-            var workers = [];
-            for (var w = 0; w < Math.min(CONC, total); w++) workers.push(worker());
-            Promise.all(workers).then(function () {
-              if (failed) throw new Error('download failed');
-              var blob = new Blob(parts, { type: 'application/octet-stream' });
-              var url = URL.createObjectURL(blob);
-              var a = document.createElement('a');
-              a.href = url;
-              a.download = filename;
-              document.body.appendChild(a);
-              a.click();
-              a.remove();
-              setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
-              link.textContent = '已下载';
-              setTimeout(function () {
-                link.textContent = label;
-                link.removeAttribute('data-busy');
-              }, 1500);
-            }).catch(function () {
-              link.removeAttribute('data-busy');
-              link.textContent = label;
-              var msg = document.createElement('div');
-              msg.className = 'meta-row';
-              msg.style.color = 'var(--color-danger)';
-              msg.style.marginTop = '8px';
-              msg.textContent = '下载失败，请重试';
-              if (link.parentNode) link.parentNode.appendChild(msg);
-            });
-          });
-        })();
-        </script>`;
+        ${fileMeta(file)}`;
   return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl, '凭取件码下载文件或查看文本。');
 }
 

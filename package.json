@@ -1,18 +1,16 @@
 {
   "name": "cloudflare-filebox",
-  "version": "1.4.2",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "npm run build:client && wrangler dev",
     "deploy": "npm run build:client && npm run preflight && wrangler deploy",
-    "test": "node scripts/browser-test.mjs",
     "typecheck": "tsc --noEmit",
     "preflight": "node scripts/preflight.mjs",
-    "smoke": "node scripts/smoke.mjs",
+    "build:client": "node scripts/build-client.mjs",
     "build:pages": "npm run build:client && node scripts/build-pages.mjs",
     "dev:pages": "npm run build:pages && wrangler pages dev dist-pages",
-    "deploy:pages": "npm run build:pages && wrangler pages deploy dist-pages",
-    "build:client": "node scripts/build-client.mjs"
+    "deploy:pages": "npm run build:pages && wrangler pages deploy dist-pages"
   },
   "dependencies": {
     "hono": "^4.13.7",

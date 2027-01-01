@@ -1,473 +1,459 @@
-import { CODE_RESERVATION_MS } from './utils';
-import type {
-  ChunkPart,
-  ChunkPartRow,
-  ChunkTask,
-  ChunkTaskRow,
-  DashboardStats,
-  FileFilters,
-  FileRecord,
-  FileRow,
-  FileState,
-  NewFile,
-} from './types';
+import type { FileRecord, FileFilters, RuntimeConfig, StorageKind, UploadSession } from './types';
+import { HttpError, MESSAGES } from './utils';
 
-export const SCHEMA_VERSION = 8;
-const SCHEMA_KEY = 'schema_version';
+interface FileDbRow {
+  id: number;
+  code: string;
+  name: string;
+  size: number;
+  mime: string;
+  expire_at: number;
+  max_downloads: number;
+  downloads: number;
+  created_at: number;
+  ip: string;
+  is_text: number;
+  has_thumb: number;
+  storage: string;
+  text_body: string;
+}
 
-const toFile = (row: FileRow): FileRecord => ({
-  id: row.id,
-  code: row.code,
-  filename: row.filename,
-  size: row.size,
-  mimeType: row.mime_type,
-  expireAt: row.expire_at,
-  downloadCount: row.download_count,
-  maxDownloads: row.max_downloads,
-  createdAt: row.created_at,
-  clientIp: row.ip,
-  isText: row.is_text === 1,
-  hasThumb: row.has_thumb === 1,
-  storage: row.storage === 'oss' ? 'oss' : 'r2',
-});
+interface UploadDbRow {
+  id: string;
+  code: string;
+  name: string;
+  size: number;
+  mime: string;
+  expire_at: number;
+  max_downloads: number;
+  created_at: number;
+  expires_at: number;
+  ip: string;
+  storage: string;
+  part_size: number;
+  total_parts: number;
+  remote_upload_id: string;
+  mode: string;
+}
 
-const toChunkTask = (row: ChunkTaskRow): ChunkTask => ({
-  uploadId: row.upload_id,
-  code: row.code,
-  filename: row.filename,
-  size: row.size,
-  totalChunks: row.total_chunks,
-  mimeType: row.mime_type,
-  expireAt: row.expire_at,
-  maxDownloads: row.max_downloads,
-  clientIp: row.client_ip,
-  createdAt: row.created_at,
-  updatedAt: row.updated_at,
-  r2UploadId: row.r2_upload_id,
-  completingAt: row.completing_at ?? 0,
-  storage: row.storage === 'oss' ? 'oss' : 'r2',
-});
-
-const toChunkPart = (row: ChunkPartRow): ChunkPart => ({ partIndex: row.part_index, etag: row.etag });
-
-const SCHEMA_STATEMENTS = [
-  `CREATE TABLE IF NOT EXISTS fc_files (
+const DDL = [
+  `CREATE TABLE IF NOT EXISTS files (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    code TEXT UNIQUE NOT NULL,
-    filename TEXT NOT NULL,
-    size INTEGER NOT NULL DEFAULT 0,
-    mime_type TEXT DEFAULT 'application/octet-stream',
-    expire_at TEXT NOT NULL,
-    download_count INTEGER DEFAULT 0,
-    max_downloads INTEGER DEFAULT -1,
-    created_at TEXT NOT NULL,
-    ip TEXT DEFAULT '',
-    is_text INTEGER DEFAULT 0,
-    has_thumb INTEGER DEFAULT 0,
-    storage TEXT NOT NULL DEFAULT 'r2'
-  )`,
-  'CREATE INDEX IF NOT EXISTS idx_fc_code ON fc_files(code)',
-  'CREATE INDEX IF NOT EXISTS idx_fc_expire ON fc_files(expire_at)',
-  'CREATE TABLE IF NOT EXISTS fc_used_codes (code TEXT PRIMARY KEY, expires_at INTEGER NOT NULL DEFAULT 0)',
-  `CREATE TABLE IF NOT EXISTS fc_settings (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS fc_state (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS fc_rate_limits (
-    key TEXT PRIMARY KEY,
-    count INTEGER NOT NULL,
-    window_start INTEGER NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS fc_chunk_uploads (
-    upload_id TEXT PRIMARY KEY,
-    code TEXT NOT NULL,
-    filename TEXT NOT NULL,
+    code TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
     size INTEGER NOT NULL,
-    total_chunks INTEGER NOT NULL,
-    mime_type TEXT DEFAULT 'application/octet-stream',
-    expire_at TEXT NOT NULL,
-    max_downloads INTEGER DEFAULT -1,
-    client_ip TEXT DEFAULT '',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    r2_upload_id TEXT,
-    completing_at INTEGER NOT NULL DEFAULT 0,
-    storage TEXT NOT NULL DEFAULT 'r2'
+    mime TEXT NOT NULL,
+    expire_at INTEGER NOT NULL,
+    max_downloads INTEGER NOT NULL DEFAULT -1,
+    downloads INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    ip TEXT NOT NULL DEFAULT '',
+    is_text INTEGER NOT NULL DEFAULT 0,
+    has_thumb INTEGER NOT NULL DEFAULT 0,
+    storage TEXT NOT NULL DEFAULT 'r2',
+    text_body TEXT NOT NULL DEFAULT ''
   )`,
-  `CREATE TABLE IF NOT EXISTS fc_chunk_parts (
+  `CREATE INDEX IF NOT EXISTS idx_files_expire ON files(expire_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_files_created ON files(created_at)`,
+  `CREATE TABLE IF NOT EXISTS uploads (
+    id TEXT PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    mime TEXT NOT NULL,
+    expire_at INTEGER NOT NULL,
+    max_downloads INTEGER NOT NULL DEFAULT -1,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    ip TEXT NOT NULL DEFAULT '',
+    storage TEXT NOT NULL,
+    part_size INTEGER NOT NULL,
+    total_parts INTEGER NOT NULL,
+    remote_upload_id TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_uploads_expires ON uploads(expires_at)`,
+  `CREATE TABLE IF NOT EXISTS upload_parts (
     upload_id TEXT NOT NULL,
     part_index INTEGER NOT NULL,
     etag TEXT NOT NULL,
     PRIMARY KEY (upload_id, part_index)
   )`,
+  `CREATE TABLE IF NOT EXISTS download_tokens (
+    token TEXT PRIMARY KEY,
+    code TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_download_tokens_expires ON download_tokens(expires_at)`,
+  `CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS rate_limits (
+    key TEXT PRIMARY KEY,
+    count INTEGER NOT NULL,
+    reset_at INTEGER NOT NULL
+  )`,
 ];
 
-export async function initDB(db: D1Database): Promise<void> {
-  const previousVersion = await getSchemaVersion(db);
-  for (const sql of SCHEMA_STATEMENTS) await db.prepare(sql).run();
+let schemaPromise: Promise<void> | null = null;
 
-  const alter = async (sql: string): Promise<boolean> => {
-    try {
-      await db.prepare(sql).run();
-      return true;
-    } catch (e) {
-      if (!/duplicate column/i.test(String(e))) throw e;
-      return false;
-    }
-  };
-  await alter('ALTER TABLE fc_files ADD COLUMN is_text INTEGER DEFAULT 0');
-  await alter('ALTER TABLE fc_files ADD COLUMN has_thumb INTEGER DEFAULT 0');
-  await alter("ALTER TABLE fc_chunk_uploads ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''");
-  await alter('ALTER TABLE fc_chunk_uploads ADD COLUMN r2_upload_id TEXT');
-  await alter('ALTER TABLE fc_chunk_uploads ADD COLUMN completing_at INTEGER NOT NULL DEFAULT 0');
-  await alter("ALTER TABLE fc_files ADD COLUMN storage TEXT NOT NULL DEFAULT 'r2'");
-  await alter("ALTER TABLE fc_chunk_uploads ADD COLUMN storage TEXT NOT NULL DEFAULT 'r2'");
-  const addedExpiresAt = await alter('ALTER TABLE fc_used_codes ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0');
-  if (previousVersion < SCHEMA_VERSION || addedExpiresAt) {
-    await db
-      .prepare('UPDATE fc_used_codes SET expires_at = ? WHERE expires_at = 0')
-      .bind(Date.now() + CODE_RESERVATION_MS)
-      .run();
+export function ensureSchema(db: D1Database): Promise<void> {
+  if (!schemaPromise) {
+    schemaPromise = (async () => {
+      const statements = DDL.map((sql) => db.prepare(sql));
+      for (let i = 0; i < statements.length; i += 5) {
+        await db.batch(statements.slice(i, i + 5));
+      }
+    })().catch((e) => {
+      schemaPromise = null;
+      throw e;
+    });
   }
-  await db
-    .prepare(
-      "INSERT OR IGNORE INTO fc_state(key, value) SELECT 'admin_token', value FROM fc_settings WHERE key = 'admin_token'",
-    )
-    .run();
-  await db.prepare("DELETE FROM fc_settings WHERE key = 'admin_token'").run();
-  await db
-    .prepare(
-      "INSERT OR IGNORE INTO fc_rate_limits(key, count, window_start) SELECT key, 1, CAST(json_extract(value, '$.windowStart') AS INTEGER) FROM fc_settings WHERE key LIKE '%ratelimit:%'",
-    )
-    .run();
-  await db
-    .prepare("DELETE FROM fc_settings WHERE key LIKE 'login_ratelimit:%' OR key LIKE 'upload_ratelimit:%'")
-    .run();
-
-  await db
-    .prepare('INSERT OR REPLACE INTO fc_settings(key, value) VALUES(?, ?)')
-    .bind(SCHEMA_KEY, String(SCHEMA_VERSION))
-    .run();
+  return schemaPromise;
 }
 
-export async function getSchemaVersion(db: D1Database): Promise<number> {
-  try {
-    const row = await db
-      .prepare('SELECT value FROM fc_settings WHERE key = ?')
-      .bind(SCHEMA_KEY)
-      .first<{ value: string }>();
-    return row ? Number(row.value) || 0 : 0;
-  } catch {
-    return 0;
-  }
-}
-
-let readySchemaVersion: number | null = null;
-async function ensureSchema(db: D1Database): Promise<void> {
-  if (readySchemaVersion === SCHEMA_VERSION) return;
-  if ((await getSchemaVersion(db)) !== SCHEMA_VERSION) await initDB(db);
-  readySchemaVersion = SCHEMA_VERSION;
-}
-
-export async function ensureSchemaSafe(db: D1Database): Promise<void> {
-  await ensureSchema(db).catch((e) => {
-    console.error(JSON.stringify({ event: 'schema_ensure_failed', error: String(e) }));
-  });
-}
-
-export async function claimMaintenanceLock(
-  db: D1Database,
-  key: string,
-  intervalMs: number,
-): Promise<boolean> {
-  const now = Date.now();
-  await db.prepare("INSERT OR IGNORE INTO fc_settings(key, value) VALUES(?1, '0')").bind(key).run();
+export async function getSettings(db: D1Database, keys: string[]): Promise<Record<string, string>> {
+  if (!keys.length) return {};
+  const placeholders = keys.map(() => '?').join(',');
   const res = await db
-    .prepare('UPDATE fc_settings SET value = ?1 WHERE key = ?2 AND CAST(value AS INTEGER) <= ?3')
-    .bind(now, key, now - intervalMs)
+    .prepare(`SELECT key, value FROM settings WHERE key IN (${placeholders})`)
+    .bind(...keys)
+    .all<{ key: string; value: string }>();
+  const out: Record<string, string> = {};
+  for (const row of res.results ?? []) out[row.key] = row.value;
+  return out;
+}
+
+export async function getSetting(db: D1Database, key: string): Promise<string | null> {
+  const row = await db.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first<{ value: string }>();
+  return row?.value ?? null;
+}
+
+export async function setSetting(db: D1Database, key: string, value: string): Promise<void> {
+  await db
+    .prepare('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .bind(key, value)
+    .run();
+}
+
+export async function setSettings(db: D1Database, entries: { key: string; value: string }[]): Promise<void> {
+  if (!entries.length) return;
+  const stmts = entries.map(({ key, value }) =>
+    db
+      .prepare('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .bind(key, value),
+  );
+  await db.batch(stmts);
+}
+
+export async function deleteSetting(db: D1Database, key: string): Promise<void> {
+  await db.prepare('DELETE FROM settings WHERE key = ?').bind(key).run();
+}
+
+export async function claimMaintenanceLock(db: D1Database, key: string, intervalMs: number): Promise<boolean> {
+  const now = Date.now();
+  const res = await db
+    .prepare(
+      `INSERT INTO settings(key, value) VALUES(?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value
+       WHERE CAST(settings.value AS INTEGER) <= ?`,
+    )
+    .bind(key, String(now), now - intervalMs)
     .run();
   return (res.meta.changes ?? 0) > 0;
 }
 
-export async function getFileByCode(db: D1Database, code: string): Promise<FileRecord | null> {
+export async function consumeRate(
+  db: D1Database,
+  bucket: string,
+  ip: string,
+  max: number,
+  windowMs: number,
+): Promise<boolean> {
+  const key = `${bucket}:${ip || 'unknown'}`;
+  const now = Date.now();
+  const reset = now + windowMs;
   const row = await db
-    .prepare("SELECT * FROM fc_files WHERE code = ? AND datetime(expire_at) > datetime('now')")
-    .bind(code)
-    .first<FileRow>();
+    .prepare(
+      `INSERT INTO rate_limits(key, count, reset_at) VALUES(?, 1, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         count = CASE WHEN reset_at <= ? THEN 1 ELSE count + 1 END,
+         reset_at = CASE WHEN reset_at <= ? THEN ? ELSE reset_at END
+       RETURNING count`,
+    )
+    .bind(key, reset, now, now, reset)
+    .first<{ count: number }>();
+  return (row?.count ?? 0) <= max;
+}
+
+function storageOf(v: string): StorageKind {
+  return v === 'oss' ? 'oss' : 'r2';
+}
+
+function toFile(row: FileDbRow): FileRecord {
+  return {
+    id: row.id,
+    code: row.code,
+    filename: row.name,
+    size: row.size,
+    mimeType: row.mime,
+    expireAt: new Date(row.expire_at).toISOString(),
+    downloadCount: row.downloads,
+    maxDownloads: row.max_downloads,
+    createdAt: new Date(row.created_at).toISOString(),
+    clientIp: row.ip,
+    isText: row.is_text === 1,
+    hasThumb: row.has_thumb === 1,
+    storage: storageOf(row.storage),
+    textBody: row.text_body,
+  };
+}
+
+function toUpload(row: UploadDbRow): UploadSession {
+  return {
+    id: row.id,
+    code: row.code,
+    filename: row.name,
+    size: row.size,
+    mimeType: row.mime,
+    expireAt: row.expire_at,
+    maxDownloads: row.max_downloads,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    clientIp: row.ip,
+    storage: storageOf(row.storage),
+    partSize: row.part_size,
+    totalParts: row.total_parts,
+    remoteUploadId: row.remote_upload_id,
+    mode: row.mode,
+  };
+}
+
+export async function getActiveFileByCode(db: D1Database, code: string): Promise<FileRecord | null> {
+  const row = await db
+    .prepare('SELECT * FROM files WHERE code = ? AND expire_at > ?')
+    .bind(code, Date.now())
+    .first<FileDbRow>();
   return row ? toFile(row) : null;
 }
 
 export async function getFileById(db: D1Database, id: number): Promise<FileRecord | null> {
-  const row = await db.prepare('SELECT * FROM fc_files WHERE id = ?').bind(id).first<FileRow>();
+  const row = await db.prepare('SELECT * FROM files WHERE id = ?').bind(id).first<FileDbRow>();
   return row ? toFile(row) : null;
 }
 
-export async function insertFile(db: D1Database, file: NewFile): Promise<void> {
-  await db
-    .prepare(
-      'INSERT INTO fc_files(code, filename, size, mime_type, expire_at, max_downloads, created_at, ip, is_text, storage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    )
-    .bind(
-      file.code,
-      file.filename,
-      file.size,
-      file.mimeType,
-      file.expireAt,
-      file.maxDownloads,
-      new Date().toISOString(),
-      file.clientIp ?? '',
-      file.isText ? 1 : 0,
-      file.storage === 'oss' ? 'oss' : 'r2',
-    )
-    .run();
-  invalidateStorageUsed();
-}
-
-export async function incrementDownload(db: D1Database, code: string): Promise<boolean> {
-  const result = await db
-    .prepare(
-      `UPDATE fc_files SET download_count = download_count + 1
-       WHERE code = ? AND (max_downloads < 0 OR download_count < max_downloads)`,
-    )
-    .bind(code)
-    .run();
-  return result.meta.changes > 0;
-}
-
-export async function claimFirstDownload(db: D1Database, code: string): Promise<boolean> {
-  const result = await db
-    .prepare(
-      `UPDATE fc_files SET download_count = download_count + 1
-       WHERE code = ? AND download_count = 0 AND (max_downloads < 0 OR download_count < max_downloads)`,
-    )
-    .bind(code)
-    .run();
-  return result.meta.changes > 0;
-}
-
-const STORAGE_USED_TTL_MS = 5000;
-let storageUsedCache: { used: number; at: number } | null = null;
-
-const invalidateStorageUsed = (): void => {
-  storageUsedCache = null;
-};
-
-export async function getStorageUsed(db: D1Database): Promise<number> {
-  const now = Date.now();
-  if (storageUsedCache && now - storageUsedCache.at < STORAGE_USED_TTL_MS) return storageUsedCache.used;
-  const row = await db.prepare('SELECT COALESCE(SUM(size),0) AS used FROM fc_files').first<{ used: number }>();
-  const used = row?.used ?? 0;
-  storageUsedCache = { used, at: now };
-  return used;
-}
-
-export async function claimFileThumb(db: D1Database, code: string): Promise<boolean> {
-  const result = await db
-    .prepare(
-      "UPDATE fc_files SET has_thumb = 1 WHERE code = ? AND has_thumb = 0 AND datetime(expire_at) > datetime('now')",
-    )
-    .bind(code)
-    .run();
-  return (result.meta.changes ?? 0) > 0;
-}
-
-export async function releaseFileThumb(db: D1Database, code: string): Promise<void> {
-  await db.prepare('UPDATE fc_files SET has_thumb = 0 WHERE code = ? AND has_thumb = 1').bind(code).run();
-}
-
-export async function deleteFileRecords(
-  db: D1Database,
-  records: { id: number; code: string }[],
-): Promise<void> {
-  if (!records.length) return;
-  const BATCH = 25;
-  for (let i = 0; i < records.length; i += BATCH) {
-    const batch = records.slice(i, i + BATCH);
-    const ids = batch.map((f) => f.id);
-    const codes = [...new Set(batch.map((f) => f.code))];
-    const ph = (n: number) => Array.from({ length: n }, () => '?').join(',');
-    await db.batch([
-      db.prepare(`DELETE FROM fc_files WHERE id IN (${ph(ids.length)})`).bind(...ids),
-      db
-        .prepare(
-          `DELETE FROM fc_used_codes WHERE code IN (${ph(codes.length)})
-             AND NOT EXISTS (SELECT 1 FROM fc_files WHERE code IN (${ph(codes.length)}))
-             AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code IN (${ph(codes.length)}))`,
-        )
-        .bind(...codes, ...codes, ...codes),
-    ]);
-  }
-  invalidateStorageUsed();
-}
-
-export async function deleteFileByCode(db: D1Database, code: string): Promise<void> {
-  await db.batch([
-    db.prepare('DELETE FROM fc_files WHERE code = ?').bind(code),
-    db
-      .prepare(
-        `DELETE FROM fc_used_codes WHERE code = ?
-           AND NOT EXISTS (SELECT 1 FROM fc_files WHERE code = ?)
-           AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code = ?)`,
-      )
-      .bind(code, code, code),
-  ]);
-  invalidateStorageUsed();
-}
-
-export async function listExpiredFiles(db: D1Database): Promise<FileRecord[]> {
-  const rows = await db
-    .prepare("SELECT * FROM fc_files WHERE datetime(expire_at) <= datetime('now')")
-    .all<FileRow>();
-  return (rows.results ?? []).map(toFile);
-}
-
-export async function findFileStates(db: D1Database, codes: string[]): Promise<Map<string, FileState>> {
-  const BATCH = 100;
-  const found = new Map<string, FileState>();
-  for (let i = 0; i < codes.length; i += BATCH) {
-    const batch = codes.slice(i, i + BATCH);
-    const placeholders = batch.map(() => '?').join(',');
-    const rows = await db
-      .prepare(`SELECT code, has_thumb, storage FROM fc_files WHERE code IN (${placeholders})`)
-      .bind(...batch)
-      .all<{ code: string; has_thumb: number; storage: string }>();
-    for (const row of rows.results ?? []) {
-      found.set(row.code, { hasThumb: row.has_thumb === 1, storage: row.storage === 'oss' ? 'oss' : 'r2' });
-    }
-  }
-  return found;
-}
-
-export async function claimCode(
-  db: D1Database,
-  code: string,
-  ttlMs = CODE_RESERVATION_MS,
-): Promise<boolean> {
-  const now = Date.now();
-  const result = await db
-    .prepare(
-      `INSERT INTO fc_used_codes(code, expires_at)
-       SELECT ?1, ?2
-       WHERE NOT EXISTS (SELECT 1 FROM fc_files WHERE code = ?1)
-         AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code = ?1)
-       ON CONFLICT(code) DO UPDATE SET expires_at = excluded.expires_at
-       WHERE fc_used_codes.expires_at <= ?3`,
-    )
-    .bind(code, now + ttlMs, now)
-    .run();
-  return (result.meta.changes ?? 0) === 1;
-}
-
-export async function extendCodeReservation(db: D1Database, code: string, ttlMs: number): Promise<boolean> {
-  const now = Date.now();
-  const result = await db
-    .prepare(
-      `UPDATE fc_used_codes SET expires_at = ?1
-       WHERE code = ?2 AND expires_at > ?3
-         AND NOT EXISTS (SELECT 1 FROM fc_files WHERE code = ?2)
-         AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code = ?2)`,
-    )
-    .bind(now + ttlMs, code, now)
-    .run();
-  return (result.meta.changes ?? 0) > 0;
-}
-
-export async function claimCodes(db: D1Database, codes: string[], ttlMs: number): Promise<boolean> {
-  const now = Date.now();
-  const results = await db.batch(
-    codes.map((code) =>
-      db
-        .prepare(
-          `INSERT INTO fc_used_codes(code, expires_at)
-           SELECT ?1, ?2
-           WHERE NOT EXISTS (SELECT 1 FROM fc_files WHERE code = ?1)
-             AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code = ?1)
-           ON CONFLICT(code) DO UPDATE SET expires_at = excluded.expires_at
-           WHERE fc_used_codes.expires_at <= ?3`,
-        )
-        .bind(code, now + ttlMs, now),
-    ),
-  );
-  const ok = results.every((r) => (r.meta.changes ?? 0) === 1);
-  if (!ok) await releaseCodesIfUnused(db, codes);
-  return ok;
-}
-
-export async function releaseCodesIfUnused(db: D1Database, codes: string[]): Promise<void> {
-  const BATCH = 25;
-  for (let i = 0; i < codes.length; i += BATCH) {
-    const batch = codes.slice(i, i + BATCH);
-    const ph = batch.map(() => '?').join(',');
-    await db
-      .prepare(
-        `DELETE FROM fc_used_codes WHERE code IN (${ph})
-           AND NOT EXISTS (SELECT 1 FROM fc_files WHERE code IN (${ph}))
-           AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code IN (${ph}))`,
-      )
-      .bind(...batch, ...batch, ...batch)
-      .run();
-  }
-}
-
-export async function releaseCode(db: D1Database, code: string): Promise<void> {
-  await db.prepare('DELETE FROM fc_used_codes WHERE code = ?').bind(code).run();
-}
-
-export async function releaseCodeIfUnused(db: D1Database, code: string): Promise<void> {
-  await db
-    .prepare(
-      `DELETE FROM fc_used_codes WHERE code = ?
-         AND NOT EXISTS (SELECT 1 FROM fc_files WHERE code = ?)
-         AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code = ?)`,
-    )
-    .bind(code, code, code)
-    .run();
-}
-
 export async function codeInUse(db: D1Database, code: string, excludeUploadId = ''): Promise<boolean> {
+  const now = Date.now();
   const row = await db
     .prepare(
-      `SELECT 1 AS ok FROM fc_files WHERE code = ?1
-       UNION ALL SELECT 1 AS ok FROM fc_chunk_uploads WHERE code = ?1 AND upload_id != ?2
+      `SELECT 1 AS hit FROM files WHERE code = ? AND expire_at > ?
+       UNION ALL
+       SELECT 1 AS hit FROM uploads WHERE code = ? AND expires_at > ? AND id <> ?
        LIMIT 1`,
     )
-    .bind(code, excludeUploadId)
-    .first<{ ok: number }>();
-  return Boolean(row?.ok);
+    .bind(code, now, code, now, excludeUploadId)
+    .first<{ hit: number }>();
+  return Boolean(row);
 }
 
-export async function cleanupUsedCodes(db: D1Database): Promise<number> {
-  const result = await db
+export async function createUploadSession(db: D1Database, s: UploadSession): Promise<void> {
+  const now = Date.now();
+  await db
+    .prepare('DELETE FROM files WHERE code = ? AND expire_at <= ?')
+    .bind(s.code, now)
+    .run();
+  await db
+    .prepare('DELETE FROM uploads WHERE code = ? AND expires_at <= ?')
+    .bind(s.code, now)
+    .run();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO uploads(id, code, name, size, mime, expire_at, max_downloads, created_at, expires_at, ip, storage, part_size, total_parts, remote_upload_id, mode)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        s.id,
+        s.code,
+        s.filename,
+        s.size,
+        s.mimeType,
+        s.expireAt,
+        s.maxDownloads,
+        s.createdAt,
+        s.expiresAt,
+        s.clientIp,
+        s.storage,
+        s.partSize,
+        s.totalParts,
+        s.remoteUploadId,
+        s.mode,
+      )
+      .run();
+  } catch (e) {
+    if (/UNIQUE|constraint/i.test(String(e))) throw new HttpError(409, MESSAGES.codeTaken);
+    throw e;
+  }
+}
+
+export async function getUploadSession(db: D1Database, id: string): Promise<UploadSession | null> {
+  const row = await db.prepare('SELECT * FROM uploads WHERE id = ?').bind(id).first<UploadDbRow>();
+  return row ? toUpload(row) : null;
+}
+
+export async function deleteUploadSession(db: D1Database, id: string): Promise<void> {
+  await db.batch([
+    db.prepare('DELETE FROM upload_parts WHERE upload_id = ?').bind(id),
+    db.prepare('DELETE FROM uploads WHERE id = ?').bind(id),
+  ]);
+}
+
+export async function listExpiredUploads(db: D1Database, limit = 50): Promise<UploadSession[]> {
+  const res = await db
+    .prepare('SELECT * FROM uploads WHERE expires_at <= ? ORDER BY expires_at ASC LIMIT ?')
+    .bind(Date.now(), limit)
+    .all<UploadDbRow>();
+  return (res.results ?? []).map(toUpload);
+}
+
+export async function saveUploadPart(
+  db: D1Database,
+  uploadId: string,
+  index: number,
+  etag: string,
+): Promise<void> {
+  await db
     .prepare(
-      `DELETE FROM fc_used_codes
-       WHERE expires_at <= ?
-         AND code NOT IN (SELECT code FROM fc_files)
-         AND code NOT IN (SELECT code FROM fc_chunk_uploads)`,
+      `INSERT INTO upload_parts(upload_id, part_index, etag) VALUES(?, ?, ?)
+       ON CONFLICT(upload_id, part_index) DO UPDATE SET etag = excluded.etag`,
     )
-    .bind(Date.now())
+    .bind(uploadId, index, etag)
     .run();
-  return result.meta?.changes ?? 0;
 }
 
-export async function cleanupOrphanChunkParts(db: D1Database): Promise<number> {
-  const result = await db
-    .prepare('DELETE FROM fc_chunk_parts WHERE upload_id NOT IN (SELECT upload_id FROM fc_chunk_uploads)')
-    .run();
-  return result.meta?.changes ?? 0;
+export async function listUploadParts(
+  db: D1Database,
+  uploadId: string,
+): Promise<{ index: number; etag: string }[]> {
+  const res = await db
+    .prepare('SELECT part_index, etag FROM upload_parts WHERE upload_id = ? ORDER BY part_index ASC')
+    .bind(uploadId)
+    .all<{ part_index: number; etag: string }>();
+  return (res.results ?? []).map((r) => ({ index: r.part_index, etag: r.etag }));
 }
 
-const SORT_SQL: Record<string, string> = {
-  newest: 'id DESC',
-  oldest: 'id ASC',
-  largest: 'size DESC',
-  smallest: 'size ASC',
-  mostDownloaded: 'download_count DESC',
-  leastDownloaded: 'download_count ASC',
-};
+export async function completeUploadToFile(
+  db: D1Database,
+  session: UploadSession,
+  record: { filename: string; size: number; mimeType: string; hasThumb?: boolean },
+): Promise<void> {
+  const now = Date.now();
+  try {
+    await db.batch([
+      db.prepare('DELETE FROM files WHERE code = ? AND expire_at <= ?').bind(session.code, now),
+      db.prepare('DELETE FROM upload_parts WHERE upload_id = ?').bind(session.id),
+      db.prepare('DELETE FROM uploads WHERE id = ?').bind(session.id),
+      db
+        .prepare(
+          `INSERT INTO files(code, name, size, mime, expire_at, max_downloads, downloads, created_at, ip, is_text, has_thumb, storage, text_body)
+           VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, '')`,
+        )
+        .bind(
+          session.code,
+          record.filename,
+          record.size,
+          record.mimeType,
+          session.expireAt,
+          session.maxDownloads,
+          now,
+          session.clientIp,
+          record.hasThumb ? 1 : 0,
+          session.storage,
+        ),
+    ]);
+  } catch (e) {
+    if (/UNIQUE|constraint/i.test(String(e))) throw new HttpError(409, MESSAGES.codeTaken);
+    throw e;
+  }
+}
+
+export async function insertTextFile(
+  db: D1Database,
+  file: {
+    code: string;
+    filename: string;
+    size: number;
+    expireAt: number;
+    maxDownloads: number;
+    clientIp: string;
+    storage: StorageKind;
+    text: string;
+  },
+): Promise<void> {
+  const now = Date.now();
+  await db.prepare('DELETE FROM files WHERE code = ? AND expire_at <= ?').bind(file.code, now).run();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO files(code, name, size, mime, expire_at, max_downloads, downloads, created_at, ip, is_text, has_thumb, storage, text_body)
+         VALUES(?, ?, ?, 'text/plain', ?, ?, 0, ?, ?, 1, 0, ?, ?)`,
+      )
+      .bind(
+        file.code,
+        file.filename,
+        file.size,
+        file.expireAt,
+        file.maxDownloads,
+        now,
+        file.clientIp,
+        file.storage,
+        file.text,
+      )
+      .run();
+  } catch (e) {
+    if (/UNIQUE|constraint/i.test(String(e))) throw new HttpError(409, MESSAGES.codeTaken);
+    throw e;
+  }
+}
+
+export async function incrementDownloads(db: D1Database, code: string): Promise<boolean> {
+  const now = Date.now();
+  const res = await db
+    .prepare(
+      `UPDATE files SET downloads = downloads + 1
+       WHERE code = ? AND expire_at > ? AND (max_downloads < 0 OR downloads < max_downloads)`,
+    )
+    .bind(code, now)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+export async function markHasThumb(db: D1Database, code: string): Promise<boolean> {
+  const res = await db
+    .prepare('UPDATE files SET has_thumb = 1 WHERE code = ? AND has_thumb = 0 AND expire_at > ?')
+    .bind(code, Date.now())
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+export async function deleteFileRow(db: D1Database, id: number): Promise<void> {
+  await db.prepare('DELETE FROM files WHERE id = ?').bind(id).run();
+}
+
+export async function deleteFileRowsByCodes(db: D1Database, codes: string[]): Promise<void> {
+  if (!codes.length) return;
+  const stmts = codes.map((code) => db.prepare('DELETE FROM files WHERE code = ?').bind(code));
+  for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
+}
+
+export async function listExpiredFiles(db: D1Database, limit = 100): Promise<FileRecord[]> {
+  const res = await db
+    .prepare('SELECT * FROM files WHERE expire_at <= ? ORDER BY expire_at ASC LIMIT ?')
+    .bind(Date.now(), limit)
+    .all<FileDbRow>();
+  return (res.results ?? []).map(toFile);
+}
 
 export async function listFiles(
   db: D1Database,
@@ -475,249 +461,76 @@ export async function listFiles(
   size: number,
   filters: FileFilters,
 ): Promise<{ files: FileRecord[]; total: number }> {
-  const conditions: string[] = [];
-  const args: (string | number)[] = [];
-
-  if (filters.keyword.trim()) {
-    conditions.push('filename LIKE ?');
-    args.push(`%${filters.keyword.trim()}%`);
+  const where: string[] = [];
+  const params: (string | number)[] = [];
+  if (filters.keyword) {
+    where.push('(name LIKE ? OR code LIKE ?)');
+    params.push(`%${filters.keyword}%`, `%${filters.keyword}%`);
   }
   if (filters.dateFrom) {
-    conditions.push('date(created_at) >= ?');
-    args.push(filters.dateFrom);
+    const t = Date.parse(`${filters.dateFrom}T00:00:00Z`);
+    if (Number.isFinite(t)) {
+      where.push('created_at >= ?');
+      params.push(t);
+    }
   }
   if (filters.dateTo) {
-    conditions.push('date(created_at) <= ?');
-    args.push(filters.dateTo);
+    const t = Date.parse(`${filters.dateTo}T23:59:59Z`);
+    if (Number.isFinite(t)) {
+      where.push('created_at <= ?');
+      params.push(t);
+    }
   }
-  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  const orderBy = SORT_SQL[filters.sort] ?? SORT_SQL.newest;
-
-  const [rows, countRow] = await Promise.all([
-    db
-      .prepare(`SELECT * FROM fc_files ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
-      .bind(...args, size, (page - 1) * size)
-      .all<FileRow>(),
-    db.prepare(`SELECT COUNT(*) as count FROM fc_files ${where}`).bind(...args).first<{ count: number }>(),
-  ]);
-  return { files: (rows.results ?? []).map(toFile), total: countRow?.count ?? 0 };
-}
-
-export async function getDashboardStats(db: D1Database): Promise<DashboardStats> {
-  const query = (where: string) =>
-    db
-      .prepare(`SELECT COUNT(*) as count, COALESCE(SUM(size),0) as size FROM fc_files ${where}`)
-      .first<{ count: number; size: number }>();
-
-  const [total, today, yesterday] = await Promise.all([
-    query(''),
-    query("WHERE date(created_at) = date('now')"),
-    query("WHERE date(created_at) = date('now', '-1 day')"),
-  ]);
-  return {
-    totalFiles: total?.count ?? 0,
-    totalSize: total?.size ?? 0,
-    todayCount: today?.count ?? 0,
-    todaySize: today?.size ?? 0,
-    yesterdayCount: yesterday?.count ?? 0,
-    yesterdaySize: yesterday?.size ?? 0,
+  const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+  const orderMap: Record<string, string> = {
+    newest: 'created_at DESC, id DESC',
+    oldest: 'created_at ASC, id ASC',
+    largest: 'size DESC, id DESC',
+    smallest: 'size ASC, id ASC',
+    mostDownloaded: 'downloads DESC, id DESC',
+    leastDownloaded: 'downloads ASC, id ASC',
   };
-}
-
-export async function getSettings(db: D1Database, keys: string[]): Promise<Record<string, string>> {
-  if (!keys.length) return {};
-  const placeholders = keys.map(() => '?').join(',');
+  const order = orderMap[filters.sort] || orderMap.newest;
+  const totalRow = await db.prepare(`SELECT COUNT(*) AS n FROM files${whereSql}`).bind(...params).first<{ n: number }>();
+  const offset = (Math.max(1, page) - 1) * size;
   const rows = await db
-    .prepare(`SELECT key, value FROM fc_settings WHERE key IN (${placeholders})`)
-    .bind(...keys)
-    .all<{ key: string; value: string }>();
-  const out: Record<string, string> = {};
-  for (const row of rows.results ?? []) out[row.key] = row.value;
-  return out;
+    .prepare(`SELECT * FROM files${whereSql} ORDER BY ${order} LIMIT ? OFFSET ?`)
+    .bind(...params, size, offset)
+    .all<FileDbRow>();
+  return { files: (rows.results ?? []).map(toFile), total: totalRow?.n ?? 0 };
 }
 
-export async function getSetting(db: D1Database, key: string): Promise<string | null> {
-  const row = await db.prepare('SELECT value FROM fc_settings WHERE key = ?').bind(key).first<{ value: string }>();
-  return row?.value ?? null;
-}
-
-export async function setSetting(db: D1Database, key: string, value: string): Promise<void> {
-  await db.prepare('INSERT OR REPLACE INTO fc_settings(key, value) VALUES(?, ?)').bind(key, value).run();
-}
-
-export async function setSettings(db: D1Database, entries: { key: string; value: string }[]): Promise<void> {
-  if (!entries.length) return;
-  await db.batch(
-    entries.map((e) => db.prepare('INSERT OR REPLACE INTO fc_settings(key, value) VALUES(?, ?)').bind(e.key, e.value)),
-  );
-}
-
-export async function getState(db: D1Database, key: string): Promise<string | null> {
-  const row = await db.prepare('SELECT value FROM fc_state WHERE key = ?').bind(key).first<{ value: string }>();
-  return row?.value ?? null;
-}
-
-export async function setState(db: D1Database, key: string, value: string): Promise<void> {
-  await db.prepare('INSERT OR REPLACE INTO fc_state(key, value) VALUES(?, ?)').bind(key, value).run();
-}
-
-export async function insertChunkTask(db: D1Database, t: ChunkTask): Promise<void> {
-  await db
-    .prepare(
-      'INSERT INTO fc_chunk_uploads(upload_id, code, filename, size, total_chunks, mime_type, expire_at, max_downloads, client_ip, created_at, updated_at, r2_upload_id, completing_at, storage) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-    )
-    .bind(
-      t.uploadId,
-      t.code,
-      t.filename,
-      t.size,
-      t.totalChunks,
-      t.mimeType,
-      t.expireAt,
-      t.maxDownloads,
-      t.clientIp,
-      t.createdAt,
-      t.updatedAt,
-      t.r2UploadId,
-      t.completingAt,
-      t.storage === 'oss' ? 'oss' : 'r2',
-    )
-    .run();
-}
-
-export async function getChunkTask(db: D1Database, uploadId: string): Promise<ChunkTask | null> {
+export async function getStorageUsed(db: D1Database): Promise<number> {
   const row = await db
-    .prepare('SELECT * FROM fc_chunk_uploads WHERE upload_id = ?')
-    .bind(uploadId)
-    .first<ChunkTaskRow>();
-  return row ? toChunkTask(row) : null;
+    .prepare('SELECT COALESCE(SUM(size), 0) AS used FROM files WHERE expire_at > ?')
+    .bind(Date.now())
+    .first<{ used: number }>();
+  return row?.used ?? 0;
 }
 
-export async function takeStaleChunkTasks(db: D1Database, olderThanMs: number): Promise<ChunkTask[]> {
-  const cutoff = new Date(Date.now() - olderThanMs).toISOString();
-  const rows = await db
-    .prepare(
-      "SELECT * FROM fc_chunk_uploads WHERE datetime(COALESCE(NULLIF(updated_at, ''), created_at)) <= datetime(?)",
-    )
-    .bind(cutoff)
-    .all<ChunkTaskRow>();
-  const tasks = (rows.results ?? []).map(toChunkTask);
-  if (!tasks.length) return tasks;
-
-  const BATCH = 25;
-  for (let i = 0; i < tasks.length; i += BATCH) {
-    const batch = tasks.slice(i, i + BATCH);
-    const uploadIds = batch.map((t) => t.uploadId);
-    const codes = [...new Set(batch.map((t) => t.code))];
-    const ph = (n: number) => Array.from({ length: n }, () => '?').join(',');
-    await db.batch([
-      db.prepare(`DELETE FROM fc_chunk_parts WHERE upload_id IN (${ph(uploadIds.length)})`).bind(...uploadIds),
-      db.prepare(`DELETE FROM fc_chunk_uploads WHERE upload_id IN (${ph(uploadIds.length)})`).bind(...uploadIds),
-      db
-        .prepare(
-          `DELETE FROM fc_used_codes WHERE code IN (${ph(codes.length)})
-             AND NOT EXISTS (SELECT 1 FROM fc_files WHERE code IN (${ph(codes.length)}))
-             AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code IN (${ph(codes.length)}))`,
-        )
-        .bind(...codes, ...codes, ...codes),
-    ]);
-  }
-  return tasks;
-}
-
-export async function saveChunkPart(
-  db: D1Database,
-  uploadId: string,
-  partIndex: number,
-  etag: string,
-): Promise<boolean> {
-  const results = await db.batch([
-    db
-      .prepare(
-        `INSERT OR REPLACE INTO fc_chunk_parts(upload_id, part_index, etag)
-         SELECT ?1, ?2, ?3
-         WHERE EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE upload_id = ?1 AND completing_at = 0)`,
-      )
-      .bind(uploadId, partIndex, etag),
-    db
-      .prepare('UPDATE fc_chunk_uploads SET updated_at = ? WHERE upload_id = ? AND completing_at = 0')
-      .bind(new Date().toISOString(), uploadId),
-  ]);
-  return (results[0]?.meta.changes ?? 0) > 0;
-}
-
-export async function claimChunkComplete(db: D1Database, uploadId: string): Promise<boolean> {
-  const result = await db
-    .prepare(
-      'UPDATE fc_chunk_uploads SET completing_at = ?, updated_at = ? WHERE upload_id = ? AND completing_at = 0',
-    )
-    .bind(Date.now(), new Date().toISOString(), uploadId)
+export async function createDownloadToken(db: D1Database, code: string, ttlMs: number): Promise<string> {
+  const token = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '');
+  await db
+    .prepare('INSERT INTO download_tokens(token, code, expires_at) VALUES(?, ?, ?)')
+    .bind(token, code, Date.now() + ttlMs)
     .run();
-  return (result.meta.changes ?? 0) > 0;
+  return token;
 }
 
-export async function listChunkParts(db: D1Database, uploadId: string): Promise<ChunkPart[]> {
-  const rows = await db
-    .prepare('SELECT upload_id, part_index, etag FROM fc_chunk_parts WHERE upload_id = ? ORDER BY part_index')
-    .bind(uploadId)
-    .all<ChunkPartRow>();
-  return (rows.results ?? []).map(toChunkPart);
+export async function getDownloadToken(db: D1Database, token: string, code: string): Promise<boolean> {
+  const row = await db
+    .prepare('SELECT 1 AS hit FROM download_tokens WHERE token = ? AND code = ? AND expires_at > ?')
+    .bind(token, code, Date.now())
+    .first<{ hit: number }>();
+  return Boolean(row);
 }
 
-export async function dropChunkRecords(
-  db: D1Database,
-  uploadId: string,
-  code: string,
-  releaseCode: boolean,
-): Promise<void> {
-  const statements: D1PreparedStatement[] = [
-    db.prepare('DELETE FROM fc_chunk_parts WHERE upload_id = ?').bind(uploadId),
-    db.prepare('DELETE FROM fc_chunk_uploads WHERE upload_id = ?').bind(uploadId),
-  ];
-  if (releaseCode) {
-    statements.push(
-      db
-        .prepare(
-          `DELETE FROM fc_used_codes WHERE code = ?
-             AND NOT EXISTS (SELECT 1 FROM fc_files WHERE code = ?)
-             AND NOT EXISTS (SELECT 1 FROM fc_chunk_uploads WHERE code = ?)`,
-        )
-        .bind(code, code, code),
-    );
-  }
-  await db.batch(statements);
+export async function cleanupExpiredTokens(db: D1Database): Promise<void> {
+  await db.prepare('DELETE FROM download_tokens WHERE expires_at <= ?').bind(Date.now()).run();
 }
 
-export async function checkRateLimit(
-  db: D1Database,
-  bucket: string,
-  ip: string,
-  max: number,
-  windowMs: number,
-): Promise<boolean> {
-  try {
-    const now = Date.now();
-    const row = await db
-      .prepare(
-        `INSERT INTO fc_rate_limits(key, count, window_start) VALUES(?1, 1, ?2)
-         ON CONFLICT(key) DO UPDATE SET
-           count = CASE WHEN ?2 - window_start >= ?3 THEN 1 ELSE count + 1 END,
-           window_start = CASE WHEN ?2 - window_start >= ?3 THEN ?2 ELSE window_start END
-         RETURNING count`,
-      )
-      .bind(`${bucket}:${ip}`, now, windowMs)
-      .first<{ count: number }>();
-    return (row?.count ?? 1) <= max;
-  } catch (e) {
-    console.error(JSON.stringify({ event: 'ratelimit_unavailable', error: String(e) }));
-    return true;
-  }
+export async function cleanupExpiredRateLimits(db: D1Database): Promise<void> {
+  await db.prepare('DELETE FROM rate_limits WHERE reset_at <= ?').bind(Date.now()).run();
 }
 
-export async function cleanupRateLimits(db: D1Database, windowMs: number): Promise<number> {
-  const result = await db
-    .prepare('DELETE FROM fc_rate_limits WHERE window_start < ?')
-    .bind(Date.now() - windowMs)
-    .run();
-  return result.meta?.changes ?? 0;
-}
+export type { RuntimeConfig };

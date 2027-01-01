@@ -1,14 +1,8 @@
-/**
- * 阿里云 OSS S3 兼容协议客户端：SigV4 签名、预签名直传/直链、Multipart 与对象管理。
- * OSS_* 四项齐备时启用，凭据全部来自环境变量。
- */
-
 import type { Env } from './types';
 import { contentDisposition } from './utils';
 
 export interface OssConfig {
   bucket: string;
-  /** 签名地域，形如 oss-cn-guangzhou */
   signingRegion: string;
   accessKeyId: string;
   accessKeySecret: string;
@@ -21,7 +15,6 @@ export function ossConfigOf(env: Env): OssConfig | null {
   const accessKeyId = env.OSS_ACCESS_KEY_ID?.trim();
   const accessKeySecret = env.OSS_ACCESS_KEY_SECRET?.trim();
   if (!bucket || !rawRegion || !accessKeyId || !accessKeySecret) return null;
-
   const signingRegion = rawRegion.startsWith('oss-') ? rawRegion : `oss-${rawRegion}`;
   const hostRegion = signingRegion.slice(4);
   let endpoint = (env.OSS_ENDPOINT?.trim() || `https://${bucket}.oss-${hostRegion}.aliyuncs.com`).replace(/\/+$/, '');
@@ -160,69 +153,36 @@ async function presign(
   return objectUrl(cfg, key, sortedQuery({ ...params, 'X-Amz-Signature': signature }));
 }
 
-export interface OssObject {
-  body: ReadableStream<Uint8Array>;
-  size: number;
-  etag: string;
-  uploaded: Date;
-  contentType?: string;
-  filename?: string;
+function escapeXml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }
 
 export interface OssHead {
   size: number;
   etag: string;
   uploaded: Date;
-  contentType?: string;
-  filename?: string;
 }
 
-export interface OssStore {
-  kind: 'oss';
-  config: OssConfig;
+export interface OssClient {
   presignPut(key: string, expiresSec?: number): Promise<string>;
   presignGet(key: string, filename?: string, expiresSec?: number): Promise<string>;
   presignPart(key: string, uploadId: string, partNumber: number, expiresSec?: number): Promise<string>;
-  put(key: string, body: string | ArrayBuffer | ArrayBufferView, meta: { contentType: string; filename?: string }): Promise<void>;
+  put(key: string, body: string | ArrayBuffer | ArrayBufferView, contentType: string): Promise<void>;
   head(key: string): Promise<OssHead | null>;
-  get(key: string, range?: { offset: number; length: number }): Promise<OssObject | null>;
   delete(keys: string[]): Promise<void>;
   list(prefix: string): Promise<{ key: string; uploaded: Date; size: number }[]>;
-  initMultipart(key: string, meta: { contentType: string; filename?: string }): Promise<string>;
+  initMultipart(key: string, contentType: string): Promise<string>;
   completeMultipart(key: string, uploadId: string, parts: { partNumber: number; etag: string }[]): Promise<void>;
   abortMultipart(key: string, uploadId: string): Promise<void>;
-  uploadPart(key: string, uploadId: string, partNumber: number, data: string | ArrayBuffer | ArrayBufferView | ReadableStream): Promise<string>;
 }
 
-export function createOssStore(cfg: OssConfig): OssStore {
+export function createOssClient(cfg: OssConfig): OssClient {
   const xmlTag = (xml: string, name: string): string =>
     new RegExp(`<${name}>([^<]*)</${name}>`).exec(xml)?.[1] ?? '';
 
-  const decodeFilename = (raw: string | null): string | undefined => {
-    if (!raw) return undefined;
-    try {
-      return decodeURIComponent(raw);
-    } catch {
-      return raw;
-    }
-  };
-
-  const headFrom = (res: Response): OssHead => {
-    const last = res.headers.get('last-modified');
-    return {
-      size: Number(res.headers.get('content-length') || 0),
-      etag: res.headers.get('etag') ?? '',
-      uploaded: last ? new Date(last) : new Date(),
-      contentType: res.headers.get('content-type') ?? undefined,
-      filename: decodeFilename(res.headers.get('x-amz-meta-filename')),
-    };
-  };
-
   return {
-    kind: 'oss',
-    config: cfg,
     presignPut: (key, expiresSec = 3600) => presign(cfg, 'PUT', key, {}, expiresSec),
-    presignGet: (key, filename?: string, expiresSec = 3600) => {
+    presignGet: (key, filename, expiresSec = 3600) => {
       const query: Record<string, string> = {};
       if (filename) query['response-content-disposition'] = contentDisposition(filename);
       return presign(cfg, 'GET', key, query, expiresSec);
@@ -230,7 +190,7 @@ export function createOssStore(cfg: OssConfig): OssStore {
     presignPart: (key, uploadId, partNumber, expiresSec = 3600) =>
       presign(cfg, 'PUT', key, { partNumber: String(partNumber), uploadId }, expiresSec),
 
-    async put(key, body, meta) {
+    async put(key, body, contentType) {
       const raw = typeof body === 'string'
         ? enc.encode(body)
         : body instanceof ArrayBuffer
@@ -238,9 +198,7 @@ export function createOssStore(cfg: OssConfig): OssStore {
           : new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
       const copy = new Uint8Array(raw.byteLength);
       copy.set(raw);
-      const headers: Record<string, string> = { 'content-type': meta.contentType };
-      if (meta.filename) headers['x-amz-meta-filename'] = encodeURIComponent(meta.filename);
-      const res = await signRequest(cfg, 'PUT', key, {}, headers, copy.buffer);
+      const res = await signRequest(cfg, 'PUT', key, {}, { 'content-type': contentType }, copy.buffer);
       if (!res.ok) throw new Error(`OSS put failed: ${res.status} ${(await res.text()).slice(0, 200)}`);
     },
 
@@ -249,16 +207,12 @@ export function createOssStore(cfg: OssConfig): OssStore {
       if (res.status === 404) return null;
       if (!res.ok) throw new Error(`OSS head failed: ${res.status}`);
       await res.body?.cancel().catch(() => {});
-      return headFrom(res);
-    },
-
-    async get(key, range) {
-      const headers: Record<string, string> = {};
-      if (range) headers['range'] = `bytes=${range.offset}-${range.offset + range.length - 1}`;
-      const res = await signRequest(cfg, 'GET', key, {}, headers, '');
-      if (res.status === 404) return null;
-      if (!res.ok) throw new Error(`OSS get failed: ${res.status}`);
-      return { ...headFrom(res), body: res.body!, size: Number(res.headers.get('content-length') || range?.length || 0) };
+      const last = res.headers.get('last-modified');
+      return {
+        size: Number(res.headers.get('content-length') || 0),
+        etag: res.headers.get('etag') ?? '',
+        uploaded: last ? new Date(last) : new Date(),
+      };
     },
 
     async delete(keys) {
@@ -288,8 +242,7 @@ export function createOssStore(cfg: OssConfig): OssStore {
         const res = await signRequest(cfg, 'GET', '', query, {}, '');
         if (!res.ok) throw new Error(`OSS list failed: ${res.status}`);
         const xml = await res.text();
-        const items = [...xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)];
-        for (const [, item] of items) {
+        for (const [, item] of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
           out.push({
             key: xmlTag(item, 'Key'),
             uploaded: new Date(xmlTag(item, 'LastModified')),
@@ -304,10 +257,8 @@ export function createOssStore(cfg: OssConfig): OssStore {
       return out;
     },
 
-    async initMultipart(key, meta) {
-      const headers: Record<string, string> = { 'content-type': meta.contentType };
-      if (meta.filename) headers['x-amz-meta-filename'] = encodeURIComponent(meta.filename);
-      const res = await signRequest(cfg, 'POST', key, { uploads: '' }, headers, '');
+    async initMultipart(key, contentType) {
+      const res = await signRequest(cfg, 'POST', key, { uploads: '' }, { 'content-type': contentType }, '');
       if (!res.ok) throw new Error(`OSS initiate multipart failed: ${res.status} ${(await res.text()).slice(0, 200)}`);
       const id = xmlTag(await res.text(), 'UploadId');
       if (!id) throw new Error('OSS initiate multipart: missing UploadId');
@@ -332,30 +283,5 @@ export function createOssStore(cfg: OssConfig): OssStore {
       if (res.ok || res.status === 404) return;
       throw new Error(`OSS abort multipart failed: ${res.status} ${(await res.text()).slice(0, 200)}`);
     },
-
-    async uploadPart(key, uploadId, partNumber, data) {
-      let payload: ArrayBuffer;
-      if (typeof data === 'string') {
-        payload = enc.encode(data).buffer as ArrayBuffer;
-      } else if (data instanceof ArrayBuffer) {
-        payload = data;
-      } else if (data instanceof ReadableStream) {
-        payload = await new Response(data).arrayBuffer();
-      } else {
-        const u8 = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-        const copy = new Uint8Array(u8.byteLength);
-        copy.set(u8);
-        payload = copy.buffer;
-      }
-      const res = await signRequest(cfg, 'PUT', key, { partNumber: String(partNumber), uploadId }, {}, payload);
-      if (!res.ok) throw new Error(`OSS uploadPart failed: ${res.status} ${(await res.text()).slice(0, 200)}`);
-      const etag = res.headers.get('etag');
-      if (!etag) throw new Error('OSS uploadPart: missing ETag');
-      return etag.replace(/^"|"$/g, '');
-    },
   };
-}
-
-function escapeXml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }

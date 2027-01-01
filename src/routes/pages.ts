@@ -1,32 +1,28 @@
 import type { Hono } from 'hono';
 import type { Env } from '../types';
 import { getConfig } from '../config';
-import { getFileByCode } from '../db';
-import { assertLookupAllowed, loadTextView } from '../files';
-import { homePage, retrievePage, filePage } from '../templates/pages';
+import { getActiveFileByCode, incrementDownloads } from '../db';
+import { homePage, retrievePage, filePage, errorPage } from '../templates/pages';
 import { turnstileConfigured, turnstileSiteKey } from '../turnstile';
-import { CHUNK_THRESHOLD, getClientIp } from '../utils';
-import { baseUrlOf, deferTask, noStore, pathParam } from '../respond';
-import { cached } from '../cache';
+import { CHUNK_SIZE, CODE_LENGTH, getClientIp, isValidCode, MESSAGES } from '../utils';
+import { baseUrlOf, noStore, pathParam } from '../respond';
+import { allowRate } from '../rate';
+import { generateQRCodeGIF } from '../qr';
 
-async function renderHome(env: Env): Promise<Response> {
-  const config = await getConfig(env);
-  return new Response(
-    homePage({
-      chunkThreshold: Math.min(config.maxSize, CHUNK_THRESHOLD),
-      maxFileSize: config.maxSize,
-      defaultExpireDays: config.defaultExpireDays,
-      turnstileSiteKey: config.turnstileEnabled && turnstileConfigured(env) ? turnstileSiteKey(env) : '',
-      wallpaperUrl: config.wallpaperUrl,
-    }),
-    { headers: { 'Content-Type': 'text/html; charset=UTF-8' } },
-  );
-}
 export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
-
-  app.get('/', (c) =>
-    cached(c, 30, () => renderHome(c.env), { swr: 300, ignoreQuery: true }),
-  );
+  app.get('/', async (c) => {
+    const config = await getConfig(c.env);
+    noStore(c);
+    return c.html(
+      homePage({
+        chunkThreshold: Math.min(config.maxSize, CHUNK_SIZE),
+        maxFileSize: config.maxSize,
+        defaultExpireDays: config.defaultExpireDays,
+        turnstileSiteKey: config.turnstileEnabled && turnstileConfigured(c.env) ? turnstileSiteKey(c.env) : '',
+        wallpaperUrl: config.wallpaperUrl,
+      }),
+    );
+  });
 
   app.get('/r', async (c) => {
     const code = (c.req.query('code') ?? '').trim();
@@ -38,31 +34,35 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get('/r/:code', async (c) => {
     noStore(c);
     const code = pathParam(c, 'code');
-    const ip = getClientIp(c.req.raw.headers);
-    const [file, config] = await Promise.all([getFileByCode(c.env.DB, code), getConfig(c.env)]);
+    const config = await getConfig(c.env);
+    const file = await getActiveFileByCode(c.env.DB, code);
     if (!file) {
-      await assertLookupAllowed(c.env, ip);
+      const allowed = await allowRate(c.env.DB, 'lookup', getClientIp(c.req.raw.headers) || 'unknown');
+      if (!allowed) return c.html(errorPage(MESSAGES.operationFailed, '查询失败次数过多，请稍后再试', config.wallpaperUrl), 429);
       return c.html(retrievePage(code, config.wallpaperUrl));
     }
+    const baseUrl = baseUrlOf(c);
     if (!file.isText) {
-      return c.html(filePage(file, baseUrlOf(c), config.wallpaperUrl));
+      return c.html(filePage(file, baseUrl, config.wallpaperUrl));
     }
-    const view = await loadTextView(c.env, file, {
-      defer: (task) => {
-        void deferTask(c, task);
-      },
-    });
-    if (view.status === 'maxExceeded') {
-      return c.html(
-        filePage(file, baseUrlOf(c), config.wallpaperUrl, { error: '该内容已达最大查看次数。' }),
-      );
+    const counted = await incrementDownloads(c.env.DB, code);
+    if (!counted) {
+      return c.html(filePage(file, baseUrl, config.wallpaperUrl, { error: '该内容已达最大查看次数。' }));
     }
-    if (view.status === 'notFound') {
-      return c.html(
-        filePage(file, baseUrlOf(c), config.wallpaperUrl, { error: '内容不存在或已被清理。' }),
-      );
-    }
-    return c.html(filePage(file, baseUrlOf(c), config.wallpaperUrl, { text: view.text }));
+    return c.html(filePage(file, baseUrl, config.wallpaperUrl, { text: file.textBody }));
   });
 
+  app.get('/qrcode/:code', async (c) => {
+    const code = pathParam(c, 'code');
+    if (!isValidCode(code) || code.length !== CODE_LENGTH) return c.body(null, 404);
+    const gif = generateQRCodeGIF(`${baseUrlOf(c)}/r/${code}`, 200);
+    const buf = new ArrayBuffer(gif.byteLength);
+    new Uint8Array(buf).set(gif);
+    return new Response(buf, {
+      headers: {
+        'Content-Type': 'image/gif',
+        'Cache-Control': 'public, max-age=3600',
+      },
+    });
+  });
 }

@@ -11,20 +11,17 @@ export async function assertTurnstile(
   env: Env,
   enabled: boolean,
   request: Request,
-  formToken?: string,
+  token?: string,
 ): Promise<void> {
   if (!enabled || !turnstileConfigured(env)) return;
   if (await isAdminAuthedRequest(env, request)) return;
-
-  const token = formToken?.trim() || (request.headers.get('x-turnstile-token') ?? '').trim();
-  if (!token) throw new HttpError(403, MESSAGES.turnstileRequired);
-
+  const value = token?.trim() || (request.headers.get('x-turnstile-token') ?? '').trim();
+  if (!value) throw new HttpError(403, MESSAGES.turnstileRequired);
   const form = new FormData();
   form.append('secret', env.TURNSTILE_SECRET!.trim());
-  form.append('response', token);
+  form.append('response', value);
   const ip = getClientIp(request.headers);
   if (ip) form.append('remoteip', ip);
-
   const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
     method: 'POST',
     body: form,
