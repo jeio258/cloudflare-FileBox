@@ -11,6 +11,7 @@ export interface Env {
   OSS_ACCESS_KEY_ID?: string;
   OSS_ACCESS_KEY_SECRET?: string;
   OSS_ENDPOINT?: string;
+  STORAGE_BACKEND?: string;
 }
 
 export interface FileRecord {

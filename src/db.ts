@@ -96,15 +96,40 @@ const DDL = [
   )`,
 ];
 
+const SCHEMA_MARKER = 'https://fcb.internal/schema-ready-v1';
+let schemaReady = false;
 let schemaPromise: Promise<void> | null = null;
 
+async function schemaMarkerHit(): Promise<boolean> {
+  if (typeof caches === 'undefined') return false;
+  try {
+    const cache = await caches.open('fcb-meta');
+    return Boolean(await cache.match(SCHEMA_MARKER));
+  } catch {
+    return false;
+  }
+}
+
+async function markSchemaReady(): Promise<void> {
+  if (typeof caches === 'undefined') return;
+  try {
+    const cache = await caches.open('fcb-meta');
+    await cache.put(SCHEMA_MARKER, new Response('1', { headers: { 'Cache-Control': 'max-age=86400' } }));
+  } catch {
+  }
+}
+
 export function ensureSchema(db: D1Database): Promise<void> {
+  if (schemaReady) return Promise.resolve();
   if (!schemaPromise) {
     schemaPromise = (async () => {
-      const statements = DDL.map((sql) => db.prepare(sql));
-      for (let i = 0; i < statements.length; i += 5) {
-        await db.batch(statements.slice(i, i + 5));
+      if (await schemaMarkerHit()) {
+        schemaReady = true;
+        return;
       }
+      await db.batch(DDL.map((sql) => db.prepare(sql)));
+      schemaReady = true;
+      await markSchemaReady();
     })().catch((e) => {
       schemaPromise = null;
       throw e;

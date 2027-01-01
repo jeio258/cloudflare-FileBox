@@ -621,4 +621,4 @@ export const CODE_GROUPS_SCRIPT = `
     else initCodeGroups();
 `;
 
-export const HOME_JS = `${HOME_SCRIPT}\n${CODE_GROUPS_SCRIPT}`;
+export const HOME_JS = HOME_SCRIPT;

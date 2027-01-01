@@ -9,6 +9,8 @@ export interface ResponseHeaderOptions {
   env?: Env;
 }
 
+export const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
+
 const BASELINE_HEADERS: Record<string, string> = {
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',

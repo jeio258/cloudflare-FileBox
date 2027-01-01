@@ -24,6 +24,9 @@ export interface Storage {
 }
 
 export function primaryStorageKind(env: Env): StorageKind {
+  const forced = env.STORAGE_BACKEND?.trim().toLowerCase();
+  if (forced === 'r2') return 'r2';
+  if (forced === 'oss' && ossConfigOf(env)) return 'oss';
   return ossConfigOf(env) ? 'oss' : 'r2';
 }
 

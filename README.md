@@ -5,6 +5,7 @@
 ## 架构
 
 - 页面：`GET /`、`/r/:code`、`/admin`、`/admin/settings`
+- 静态资源：`/static/style.css`、`/static/home.js` 带内容哈希并长期不可变缓存；首页走边缘缓存（30s，SWR 300s）
 - 控制面：Hono 路由运行在 Worker / Pages Functions
 - 数据库：D1 保存文件记录、上传会话、分片、下载 token、配置与限流
 - 对象存储：
@@ -79,6 +80,7 @@ OSS Bucket 需配置 CORS：来源为站点域名，方法包含 `GET/POST/PUT/H
 | `OSS_ACCESS_KEY_ID` | 条件必需 | RAM 子账号 AccessKey ID |
 | `OSS_ACCESS_KEY_SECRET` | 条件必需 | RAM 子账号 AccessKey Secret |
 | `OSS_ENDPOINT` | 否 | 默认 `https://<bucket>.oss-<region>.aliyuncs.com` |
+| `STORAGE_BACKEND` | 否 | 新上传使用哪个后端：`r2` / `oss`；不填时配齐 OSS 用 OSS，否则 R2 |
 
 运行配置保存在 D1 的 `settings` 表，在管理后台系统设置页修改。
 
@@ -104,6 +106,8 @@ OSS Bucket 需配置 CORS：来源为站点域名，方法包含 `GET/POST/PUT/H
 | GET / HEAD | `/api/download/:code` | 下载入口，一次点击计一次 |
 | GET / HEAD | `/api/stream/:code` | R2 下载流，token 校验，不计数 |
 | GET | `/api/health` | 运行状态 |
+| GET | `/static/style.css` | 样式（带哈希长期缓存） |
+| GET | `/static/home.js` | 上传交互脚本（带哈希长期缓存） |
 
 ## 数据表
 

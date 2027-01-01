@@ -6,6 +6,7 @@ import { getConfig } from './config';
 import { runMaintenance } from './maintenance';
 import { errorPage } from './templates/pages';
 import { registerPageRoutes } from './routes/pages';
+import { registerStaticRoutes } from './routes/static';
 import { registerApiRoutes } from './routes/api';
 import { registerAdminRoutes } from './routes/admin';
 import { withResponseHeaders } from './respond';
@@ -50,6 +51,7 @@ app.onError((err, c) => {
   );
 });
 
+registerStaticRoutes(app);
 registerPageRoutes(app);
 registerApiRoutes(app);
 registerAdminRoutes(app);

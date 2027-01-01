@@ -12,6 +12,9 @@ import {
 import { layout } from './layout';
 import { CODE_GROUPS_SCRIPT } from './home-script';
 import { HOME_JS_MIN } from './home-script.min';
+import { contentHash } from './hash';
+
+const HOME_JS_HASH = contentHash(HOME_JS_MIN);
 
 const card = (inner: string) => `<div class="card">${inner}</div>`;
 
@@ -202,7 +205,8 @@ ${codeBoxes({ groupId: 'textCodeBoxes', hiddenId: 'textCode', name: 'code', aria
       maxTextBytes: ${MAX_TEXT_BYTES}
     };
     </script>
-    <script>${HOME_JS_MIN}</script>
+    ${codeGroupsScript()}
+    <script src="/static/home.js?v=${HOME_JS_HASH}" defer></script>
 `;
 
   return layout(
