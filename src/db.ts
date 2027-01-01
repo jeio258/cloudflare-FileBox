@@ -480,12 +480,7 @@ export async function listExpiredFiles(db: D1Database, limit = 100): Promise<Fil
   return (res.results ?? []).map(toFile);
 }
 
-export async function listFiles(
-  db: D1Database,
-  page: number,
-  size: number,
-  filters: FileFilters,
-): Promise<{ files: FileRecord[]; total: number }> {
+function fileQuery(filters: FileFilters): { whereSql: string; params: (string | number)[]; order: string } {
   const where: string[] = [];
   const params: (string | number)[] = [];
   if (filters.keyword) {
@@ -515,7 +510,16 @@ export async function listFiles(
     mostDownloaded: 'downloads DESC, id DESC',
     leastDownloaded: 'downloads ASC, id ASC',
   };
-  const order = orderMap[filters.sort] || orderMap.newest;
+  return { whereSql, params, order: orderMap[filters.sort] || orderMap.newest };
+}
+
+export async function listFiles(
+  db: D1Database,
+  page: number,
+  size: number,
+  filters: FileFilters,
+): Promise<{ files: FileRecord[]; total: number }> {
+  const { whereSql, params, order } = fileQuery(filters);
   const totalRow = await db.prepare(`SELECT COUNT(*) AS n FROM files${whereSql}`).bind(...params).first<{ n: number }>();
   const offset = (Math.max(1, page) - 1) * size;
   const rows = await db
@@ -523,6 +527,72 @@ export async function listFiles(
     .bind(...params, size, offset)
     .all<FileDbRow>();
   return { files: (rows.results ?? []).map(toFile), total: totalRow?.n ?? 0 };
+}
+
+function settingsMap(res: D1Result<unknown> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const row of ((res?.results ?? []) as { key: string; value: string }[])) out[row.key] = row.value;
+  return out;
+}
+
+function sessionValue(res: D1Result<unknown> | undefined): string | null {
+  const row = ((res?.results ?? []) as { value?: string }[])[0];
+  return row?.value ?? null;
+}
+
+export async function getAdminPageData(
+  db: D1Database,
+  page: number,
+  size: number,
+  filters: FileFilters,
+  configKeys: string[],
+  sessionKey: string,
+): Promise<{
+  settings: Record<string, string>;
+  session: string | null;
+  files: FileRecord[];
+  total: number;
+  used: number;
+}> {
+  const { whereSql, params, order } = fileQuery(filters);
+  const offset = (Math.max(1, page) - 1) * size;
+  const placeholders = configKeys.map(() => '?').join(',');
+  const [settingsRes, sessionRes, countRes, rowsRes, usedRes] = await db.batch([
+    db.prepare(`SELECT key, value FROM settings WHERE key IN (${placeholders})`).bind(...configKeys),
+    db.prepare('SELECT value FROM settings WHERE key = ?').bind(sessionKey),
+    db.prepare(`SELECT COUNT(*) AS n FROM files${whereSql}`).bind(...params),
+    db.prepare(`SELECT * FROM files${whereSql} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(...params, size, offset),
+    db.prepare('SELECT COALESCE(SUM(size), 0) AS used FROM files WHERE expire_at > ?').bind(Date.now()),
+  ]);
+  const total = Number((((countRes.results ?? [])[0]) as { n?: number } | undefined)?.n ?? 0);
+  const files = ((rowsRes.results ?? []) as FileDbRow[]).map(toFile);
+  const used = Number((((usedRes.results ?? [])[0]) as { used?: number } | undefined)?.used ?? 0);
+  return {
+    settings: settingsMap(settingsRes),
+    session: sessionValue(sessionRes),
+    files,
+    total,
+    used,
+  };
+}
+
+export async function getAdminSettingsData(
+  db: D1Database,
+  configKeys: string[],
+  sessionKey: string,
+): Promise<{ settings: Record<string, string>; session: string | null; used: number }> {
+  const placeholders = configKeys.map(() => '?').join(',');
+  const [settingsRes, sessionRes, usedRes] = await db.batch([
+    db.prepare(`SELECT key, value FROM settings WHERE key IN (${placeholders})`).bind(...configKeys),
+    db.prepare('SELECT value FROM settings WHERE key = ?').bind(sessionKey),
+    db.prepare('SELECT COALESCE(SUM(size), 0) AS used FROM files WHERE expire_at > ?').bind(Date.now()),
+  ]);
+  const used = Number((((usedRes.results ?? [])[0]) as { used?: number } | undefined)?.used ?? 0);
+  return {
+    settings: settingsMap(settingsRes),
+    session: sessionValue(sessionRes),
+    used,
+  };
 }
 
 export async function getStorageUsed(db: D1Database): Promise<number> {

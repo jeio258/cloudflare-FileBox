@@ -16,7 +16,7 @@ import { allowRate } from './rate';
 import { CONFIG_KEYS } from './config';
 
 type Ctx = Context<{ Bindings: Env }>;
-const SESSION_KEY = 'admin_session';
+export const SESSION_KEY = 'admin_session';
 
 export type LoginResult =
   | { success: true }
@@ -67,18 +67,23 @@ function candidateTokens(request: Request): string[] {
   return out.filter(Boolean);
 }
 
-export async function isAdminAuthedRequest(env: Env, request: Request): Promise<boolean> {
+export function adminSessionMatches(request: Request, raw: string | null): boolean {
+  if (!raw) return false;
   const tokens = candidateTokens(request);
   if (!tokens.length) return false;
   try {
-    const raw = await getSetting(env.DB, SESSION_KEY);
-    if (!raw) return false;
     const state = JSON.parse(raw) as { token?: string; expiresAt?: number };
     if (!state.token || !state.expiresAt || state.expiresAt <= Date.now()) return false;
     return tokens.some((token) => timingSafeCompare(token, state.token!));
   } catch {
     return false;
   }
+}
+
+export async function isAdminAuthedRequest(env: Env, request: Request): Promise<boolean> {
+  if (!candidateTokens(request).length) return false;
+  const raw = await getSetting(env.DB, SESSION_KEY).catch(() => null);
+  return adminSessionMatches(request, raw);
 }
 
 export async function isAdminAuthed(c: Ctx, env: Env): Promise<boolean> {

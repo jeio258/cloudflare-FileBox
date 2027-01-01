@@ -19,7 +19,7 @@ export const CONFIG_KEYS = {
   passwordHash: 'admin_password_hash',
 } as const;
 
-const CONFIG_READ_KEYS = Object.values(CONFIG_KEYS).filter((key) => key !== CONFIG_KEYS.passwordHash);
+export const CONFIG_READ_KEYS = Object.values(CONFIG_KEYS).filter((key) => key !== CONFIG_KEYS.passwordHash);
 const CONFIG_TTL_MS = 5000;
 let configCache: { at: number; value: RuntimeConfig } | null = null;
 
@@ -36,7 +36,7 @@ function normalizeWallpaperUrl(raw: string): string {
   return url.href.replace(/["'()\\<>\s]/g, (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
 }
 
-function buildConfig(settings: Record<string, string>): RuntimeConfig {
+export function configFromSettings(settings: Record<string, string>): RuntimeConfig {
   return {
     maxSize: toBoundedInt(settings[CONFIG_KEYS.maxSize], DEFAULT_MAX_SIZE, MAX_CONFIG_SIZE),
     defaultExpireDays: toBoundedInt(
@@ -62,7 +62,7 @@ export async function getConfig(env: Env): Promise<RuntimeConfig> {
     settings = await getSettings(env.DB, CONFIG_READ_KEYS);
   } catch {
   }
-  const value = buildConfig(settings);
+  const value = configFromSettings(settings);
   configCache = { at: now, value };
   return value;
 }

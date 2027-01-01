@@ -1,8 +1,8 @@
 import type { Hono } from 'hono';
 import type { Env } from '../types';
-import { getConfig, updateConfig } from '../config';
-import { deleteFileRow, getFileById, getStorageUsed, listFiles } from '../db';
-import { isAdminAuthed, login, logout } from '../auth';
+import { CONFIG_READ_KEYS, configFromSettings, getConfig, updateConfig } from '../config';
+import { deleteFileRow, getAdminPageData, getAdminSettingsData, getFileById } from '../db';
+import { SESSION_KEY, adminSessionMatches, isAdminAuthed, login, logout } from '../auth';
 import { runMaintenance } from '../maintenance';
 import { ADMIN_PAGE_SIZE, fileKey, thumbKey, toInt } from '../utils';
 import { turnstileConfigured } from '../turnstile';
@@ -13,28 +13,40 @@ import { storageFor } from '../storage';
 export function registerAdminRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get('/admin', async (c) => {
     noStore(c);
-    const config = await getConfig(c.env);
-    if (!(await isAdminAuthed(c, c.env))) return c.html(adminLoginPage(undefined, config.wallpaperUrl));
     const filters = fileFilters(c);
     let page = Math.max(1, Math.floor(Number(c.req.query('page')) || 1));
-    let { files, total } = await listFiles(c.env.DB, page, ADMIN_PAGE_SIZE, filters);
-    const totalPages = Math.max(1, Math.ceil(total / ADMIN_PAGE_SIZE));
+    let data = await getAdminPageData(c.env.DB, page, ADMIN_PAGE_SIZE, filters, CONFIG_READ_KEYS, SESSION_KEY);
+    const config = configFromSettings(data.settings);
+    if (!adminSessionMatches(c.req.raw, data.session)) {
+      return c.html(adminLoginPage(undefined, config.wallpaperUrl));
+    }
+    const totalPages = Math.max(1, Math.ceil(data.total / ADMIN_PAGE_SIZE));
     if (page > totalPages) {
       page = totalPages;
-      ({ files } = await listFiles(c.env.DB, page, ADMIN_PAGE_SIZE, filters));
+      data = await getAdminPageData(c.env.DB, page, ADMIN_PAGE_SIZE, filters, CONFIG_READ_KEYS, SESSION_KEY);
     }
-    const used = await getStorageUsed(c.env.DB).catch(() => 0);
-    return c.html(adminPanel(files, total, page, filters, { used, limit: config.maxTotalStorage }, config.wallpaperUrl));
+    return c.html(
+      adminPanel(
+        data.files,
+        data.total,
+        page,
+        filters,
+        { used: data.used, limit: config.maxTotalStorage },
+        config.wallpaperUrl,
+      ),
+    );
   });
 
   app.get('/admin/settings', async (c) => {
     noStore(c);
-    const config = await getConfig(c.env);
-    if (!(await isAdminAuthed(c, c.env))) return c.html(adminLoginPage(undefined, config.wallpaperUrl));
-    const used = await getStorageUsed(c.env.DB).catch(() => 0);
+    const data = await getAdminSettingsData(c.env.DB, CONFIG_READ_KEYS, SESSION_KEY);
+    const config = configFromSettings(data.settings);
+    if (!adminSessionMatches(c.req.raw, data.session)) {
+      return c.html(adminLoginPage(undefined, config.wallpaperUrl));
+    }
     return c.html(
       adminSettingsPage(
-        { config, used, turnstileReady: turnstileConfigured(c.env) },
+        { config, used: data.used, turnstileReady: turnstileConfigured(c.env) },
         c.req.query('saved') === '1',
       ),
     );

@@ -1,6 +1,6 @@
 {
   "name": "cloudflare-filebox",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "type": "module",
   "scripts": {
     "dev": "npm run build:client && wrangler dev",

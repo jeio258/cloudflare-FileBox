@@ -122,6 +122,7 @@ body.bg-ready {
   overflow: hidden;
   animation: cardIn var(--dur-short) var(--ease-out) both;
 }
+.card:nth-child(2) { animation-delay: 40ms; }
 .card::before {
   content: "";
   position: absolute;
@@ -133,9 +134,44 @@ body.bg-ready {
 .card + .card { margin-top: 16px; }
 
 @keyframes cardIn {
-  from { transform: translateY(6px); }
-  to   { transform: translateY(0); }
+  from { opacity: 0.72; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
+
+@keyframes pageIn {
+  from { opacity: 0.78; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.nav-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 100;
+  pointer-events: none;
+  background: var(--color-accent);
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  opacity: 0;
+  transition: transform 900ms var(--ease-out), opacity 180ms linear;
+}
+.nav-progress[data-active="1"] {
+  opacity: 1;
+  transform: scaleX(0.82);
+  transition: transform 2600ms cubic-bezier(0.08, 0.7, 0.3, 1), opacity 120ms linear;
+}
+.nav-progress[data-active="2"] {
+  opacity: 1;
+  transform: scaleX(1);
+  transition: transform 180ms var(--ease-out), opacity 180ms linear;
+}
+.container {
+  animation: pageIn 200ms var(--ease-out) both;
+  transition: opacity 120ms linear;
+}
+.container.is-leaving { opacity: 0.7; }
 
 .header {
   display: flex;
@@ -841,7 +877,9 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
 
 @media (prefers-reduced-motion: reduce) {
   body { transition: none; }
+  .container { animation: none; transition: none; }
   .card { animation: none; }
+  .nav-progress { transition: none; }
   .btn, .header-actions a, .input, .file-list-item, .btn-danger, .btn-copy-cmd, .code-card,
   .code-box, .extra > summary, .extra > summary::after, .tip, .tip-bubble, .dz, .file-chip,
   .upload-progress-bar {
