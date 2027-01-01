@@ -195,7 +195,7 @@ const HOME_SCRIPT = `
       return { mobile: mobile, slow: slow, start: slow ? 1 : mobile ? 2 : 3, max: 4 };
     }
 
-    function xhrRequest(method, url, body, headers, onProgress) {
+    function xhrRequest(method, url, body, headers) {
       return new Promise(function (resolve, reject) {
         var xhr = new XMLHttpRequest();
         var done = false;
@@ -222,12 +222,7 @@ const HOME_SCRIPT = `
         Object.keys(headers || {}).forEach(function (k) {
           if (headers[k]) xhr.setRequestHeader(k, headers[k]);
         });
-        if (xhr.upload) {
-          xhr.upload.onprogress = function (e) {
-            touch();
-            if (onProgress && e.lengthComputable) onProgress(e.loaded, e.total);
-          };
-        }
+        if (xhr.upload) xhr.upload.onprogress = touch;
         xhr.onprogress = touch;
         xhr.onload = function () {
           if (!finish()) return;
@@ -368,7 +363,7 @@ const HOME_SCRIPT = `
       }).catch(function () {});
     }
 
-    function uploadFile(file, params, customCode, onProgress) {
+    function uploadFile(file, params, customCode) {
       var token = turnstileToken();
       var profile = netProfile();
       var attempts = profile.slow ? 4 : 3;
@@ -392,18 +387,11 @@ const HOME_SCRIPT = `
         var chain = Promise.resolve();
         if (plan.mode === 'single' && plan.uploadUrl) {
           chain = withRetry(function () {
-            return xhrRequest('PUT', plan.uploadUrl, file, {}, onProgress);
+            return xhrRequest('PUT', plan.uploadUrl, file, {});
           }, attempts);
         } else if (plan.parts && plan.parts.length) {
           var parts = plan.parts || [];
-          var total = plan.totalParts;
           var partSize = plan.partSize;
-          var loaded = new Array(total).fill(0);
-          var report = function () {
-            var sum = 0;
-            for (var j = 0; j < loaded.length; j++) sum += loaded[j] || 0;
-            onProgress(sum, file.size);
-          };
           chain = runPool(parts, function (part) {
             var start = (part.partNumber - 1) * partSize;
             return Math.min(file.size, start + partSize) - start;
@@ -411,15 +399,10 @@ const HOME_SCRIPT = `
             var start = (part.partNumber - 1) * partSize;
             var blob = file.slice(start, Math.min(file.size, start + partSize));
             return withRetry(function () {
-              return xhrRequest('PUT', part.url, blob, {}, function (l) {
-                loaded[part.partNumber - 1] = l;
-                report();
-              });
+              return xhrRequest('PUT', part.url, blob, {});
             }, attempts).then(function (res) {
               var etag = (res.etag || '').replace(/^"|"$/g, '');
               if (!etag) throw new Error('分片缺少 ETag');
-              loaded[part.partNumber - 1] = blob.size;
-              report();
               return { partNumber: part.partNumber, etag: etag };
             });
           }, lanes).then(function (done) {
@@ -428,12 +411,6 @@ const HOME_SCRIPT = `
         } else {
           var indices = [];
           for (var i = 0; i < plan.totalParts; i++) indices.push(i);
-          var r2Loaded = new Array(plan.totalParts).fill(0);
-          var r2Report = function () {
-            var sum = 0;
-            for (var j = 0; j < r2Loaded.length; j++) sum += r2Loaded[j] || 0;
-            onProgress(sum, file.size);
-          };
           chain = runPool(indices, function (idx) {
             var start = idx * plan.partSize;
             return Math.min(file.size, start + plan.partSize) - start;
@@ -443,17 +420,12 @@ const HOME_SCRIPT = `
             return withRetry(function () {
               return xhrRequest('PUT', '/api/uploads/' + encodeURIComponent(uploadId) + '/parts/' + idx, blob, {
                 'Content-Type': 'application/octet-stream'
-              }, function (l) {
-                r2Loaded[idx] = l;
-                r2Report();
               });
             }, attempts).then(function (res) {
               var data = null;
               try { data = JSON.parse(res.text); } catch (e) {}
               var etag = data && data.etag ? String(data.etag).replace(/^"|"$/g, '') : '';
               if (!etag) throw new Error('分片缺少 ETag');
-              r2Loaded[idx] = blob.size;
-              r2Report();
               return { partNumber: idx + 1, etag: etag };
             });
           }, lanes).then(function (done) {
@@ -482,50 +454,30 @@ const HOME_SCRIPT = `
       if (reportOverLimit()) return false;
       notice('');
       var btn = document.getElementById('submitBtn');
-      var wrap = document.getElementById('uploadProgress');
-      var bar = document.getElementById('uploadProgressBar');
-      var status = document.getElementById('uploadStatus');
-      var meta = document.getElementById('uploadMeta');
       var hiddenCode = document.getElementById('fileCode');
       var custom = hiddenCode ? hiddenCode.value.trim() : '';
       var files = pendingFiles.slice();
       var params = uploadParams();
       btn.disabled = true;
       btn.textContent = '上传中…';
-      wrap.style.display = 'block';
-      meta.hidden = false;
       var results = [];
       var chain = Promise.resolve();
       files.forEach(function (file, idx) {
         chain = chain.then(function () {
-          btn.textContent = '上传中 ' + (idx + 1) + '/' + files.length + '…';
-          bar.style.width = '0%';
-          status.style.display = 'block';
-          status.textContent = '第 ' + (idx + 1) + '/' + files.length + ' 个：0%';
-          meta.textContent = '0 B / ' + fmtBytes(file.size);
-          var lastPaint = 0;
-          return uploadFile(file, params, files.length === 1 ? custom : '', function (loaded, total) {
-            var now = Date.now();
-            if (now - lastPaint < 120) return;
-            lastPaint = now;
-            var pct = total ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
-            bar.style.width = pct + '%';
-            status.textContent = '第 ' + (idx + 1) + '/' + files.length + ' 个：' + pct + '%';
-            meta.textContent = fmtBytes(loaded) + ' / ' + fmtBytes(total);
-          }).then(function (res) {
+          if (files.length > 1) btn.textContent = '上传中 ' + (idx + 1) + '/' + files.length + '…';
+          return uploadFile(file, params, files.length === 1 ? custom : '').then(function (res) {
             results.push(res);
           });
         });
       });
       chain.then(function () {
         if (results.length === 1) {
-          status.textContent = '上传完成，跳转中…';
+          btn.textContent = '上传完成，跳转中…';
           window.location.href = '/r/' + results[0].code;
           return;
         }
-        bar.style.width = '100%';
-        status.textContent = '全部完成：' + results.length + ' 个文件';
-        meta.hidden = true;
+        btn.disabled = false;
+        btn.textContent = SEND_LABEL;
         var box = document.getElementById('fileList');
         box.textContent = '';
         results.forEach(function (r) {
@@ -535,14 +487,9 @@ const HOME_SCRIPT = `
           a.textContent = r.code + ' · ' + r.filename;
           box.appendChild(a);
         });
-        btn.disabled = false;
-        btn.textContent = SEND_LABEL;
       }).catch(function (err) {
         btn.disabled = false;
         btn.textContent = SEND_LABEL;
-        wrap.style.display = 'none';
-        meta.hidden = true;
-        status.textContent = '上传中断';
         notice((err && err.message) || '上传失败');
       });
       return false;
@@ -573,14 +520,6 @@ const HOME_SCRIPT = `
       if (tb) { tb.disabled = false; tb.textContent = SEND_LABEL; }
       var ub = document.getElementById('submitBtn');
       if (ub) { ub.disabled = false; ub.textContent = SEND_LABEL; }
-      var wrap = document.getElementById('uploadProgress');
-      if (wrap) wrap.style.display = 'none';
-      var bar = document.getElementById('uploadProgressBar');
-      if (bar) bar.style.width = '0%';
-      var meta = document.getElementById('uploadMeta');
-      if (meta) meta.hidden = true;
-      var status = document.getElementById('uploadStatus');
-      if (status) status.textContent = '';
     });
 
     document.addEventListener('DOMContentLoaded', function () {

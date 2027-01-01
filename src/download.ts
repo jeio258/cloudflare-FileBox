@@ -1,6 +1,6 @@
 import type { Env } from './types';
 import {
-  DOWNLOAD_TOKEN_TTL_MS,
+  DOWNLOAD_SESSION_TTL_MS,
   MESSAGES,
   contentDisposition,
   fileKey,
@@ -8,15 +8,13 @@ import {
   isValidCode,
   parseByteRange,
 } from './utils';
-import {
-  createDownloadToken,
-  getActiveFileByCode,
-  getDownloadToken,
-  incrementDownloads,
-} from './db';
+import { getActiveFileByCode, getSessionSecret, incrementDownloads } from './db';
 import { presignAvailable, storageFor } from './storage';
 import { enforceRate } from './rate';
 import { errorPage } from './templates/pages';
+import { signJwt, verifyJwt } from './jwt';
+
+const SESSION_COOKIE = 'dl_session';
 
 function errorHtml(title: string, message: string, status: number): Response {
   return new Response(errorPage(title, message, ''), { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
@@ -28,6 +26,27 @@ function ifRangeMatches(value: string, etag: string, uploaded: Date): boolean {
   const at = Date.parse(v);
   if (Number.isNaN(at)) return false;
   return Math.floor(at / 1000) === Math.floor(uploaded.getTime() / 1000);
+}
+
+function cookieOf(request: Request, name: string): string | null {
+  const header = request.headers.get('cookie') ?? '';
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    if (part.slice(0, eq).trim() !== name) continue;
+    const raw = part.slice(eq + 1).trim();
+    if (!raw) continue;
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return null;
+}
+
+function sessionCookie(token: string, maxAgeSec: number, secure: boolean): string {
+  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/api/stream; HttpOnly;${secure ? ' Secure;' : ''} SameSite=Lax; Max-Age=${maxAgeSec}`;
 }
 
 export async function downloadResponse(env: Env, request: Request, code: string): Promise<Response> {
@@ -75,17 +94,25 @@ export async function downloadResponse(env: Env, request: Request, code: string)
   if (!(await incrementDownloads(env.DB, code))) {
     return errorHtml(MESSAGES.maxExceeded, '该文件的下载次数已用完', 403);
   }
-  const token = await createDownloadToken(env.DB, code, DOWNLOAD_TOKEN_TTL_MS);
+  const secret = await getSessionSecret(env.DB);
+  const ttlSec = Math.floor(DOWNLOAD_SESSION_TTL_MS / 1000);
+  const token = await signJwt({ purpose: 'download', code, exp: Math.floor(Date.now() / 1000) + ttlSec }, secret);
   return new Response(null, {
     status: 302,
-    headers: { Location: `/api/stream/${encodeURIComponent(code)}?token=${token}`, 'Cache-Control': 'no-store' },
+    headers: {
+      Location: `/api/stream/${encodeURIComponent(code)}`,
+      'Set-Cookie': sessionCookie(token, ttlSec, new URL(request.url).protocol === 'https:'),
+      'Cache-Control': 'no-store',
+    },
   });
 }
 
 export async function streamResponse(env: Env, request: Request, code: string): Promise<Response> {
-  const url = new URL(request.url);
-  const token = url.searchParams.get('token') ?? '';
-  if (!isValidCode(code) || !token || !(await getDownloadToken(env.DB, token, code))) {
+  const token = cookieOf(request, SESSION_COOKIE);
+  if (!isValidCode(code) || !token) return new Response('Not Found', { status: 404 });
+  const secret = await getSessionSecret(env.DB);
+  const payload = await verifyJwt(token, secret);
+  if (!payload || payload.purpose !== 'download' || payload.code !== code) {
     return new Response('Not Found', { status: 404 });
   }
   const file = await getActiveFileByCode(env.DB, code);
@@ -134,4 +161,3 @@ export async function streamResponse(env: Env, request: Request, code: string): 
   }
   return new Response(obj.body, { status: 200, headers });
 }
-

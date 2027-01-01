@@ -159,9 +159,6 @@ ${codeBoxes({ groupId: 'fileCodeBoxes', hiddenId: 'fileCode', name: 'code', aria
             </div>
           </div>
         </details>
-        <div class="upload-progress" id="uploadProgress"><div class="upload-progress-bar" id="uploadProgressBar"></div></div>
-        <div class="upload-status" id="uploadStatus"></div>
-        <div class="progress-meta" id="uploadMeta" hidden></div>
         ${opts.turnstileSiteKey ? `<div class="cf-turnstile" data-sitekey="${escapeHtml(opts.turnstileSiteKey)}" data-size="flexible"></div>` : ''}
         <button type="submit" id="submitBtn" class="btn btn-primary">发件并获取取件码</button>
       </form>
@@ -308,7 +305,17 @@ export function filePage(
           ${content}
           ${copyBtn}
         </div>
-        ${fileMeta(file)}`;
+        ${fileMeta(file)}
+        <script>
+        function copyAllText(el) {
+          var box = document.getElementById('textContent');
+          navigator.clipboard.writeText(box ? box.textContent : '').then(function () {
+            var s = el.querySelector('span');
+            s.textContent = '已复制';
+            setTimeout(function () { s.textContent = '复制全文'; }, 1500);
+          });
+        }
+        </script>`;
     return layout('取件', card(shareGrid(left, file.code, shareUrl)), true, wallpaperUrl, '凭取件码下载文件或查看文本。');
   }
 

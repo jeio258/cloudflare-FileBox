@@ -22,7 +22,7 @@
   - 页面只保留原生链接 `<a href="/api/download/:code">`
   - `GET /api/download/:code` 原子计数一次
   - 配置 S3 时返回 302 到带附件文件名的预签名直链
-  - 未配置 S3 时返回 302 到带短期 token 的 `/api/stream/:code`，后续 Range/重试不重复计数
+  - 未配置 S3 时返回 302 到 `/api/stream/:code`，并签发短期签名会话 Cookie，后续 Range/重试不重复计数
   - 无网页内下载、Blob 拼接或前端下载进度
 
 ## 功能
@@ -107,7 +107,7 @@ Pages 没有独立 Cron，清理在请求处理中触发，每个部署实例最
 | POST | `/api/text` | 上传文本，303 跳转到取件页 |
 | GET / POST | `/api/thumb/:code` | 读取或上传缩略图 |
 | GET / HEAD | `/api/download/:code` | 下载入口，一次点击计一次 |
-| GET / HEAD | `/api/stream/:code` | 未配置 S3 时的下载流，token 校验，不计数 |
+| GET / HEAD | `/api/stream/:code` | 未配置 S3 时的下载流，签名会话 Cookie 校验，不计数 |
 | GET | `/api/health` | 运行状态 |
 | GET | `/static/home.js` | 上传交互脚本（带哈希长期缓存） |
 
@@ -116,7 +116,6 @@ Pages 没有独立 Cron，清理在请求处理中触发，每个部署实例最
 - `files`：文件与文本记录
 - `uploads`：上传会话
 - `upload_parts`：Worker 分片上传 ETag
-- `download_tokens`：Worker 下载 token
 - `settings`：运行配置与维护锁
 - `rate_limits`：限流计数
 

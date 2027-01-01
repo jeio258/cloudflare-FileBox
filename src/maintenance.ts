@@ -1,12 +1,12 @@
 import type { Env } from './types';
 import {
+  claimUploadForCleanup,
   cleanupExpiredRateLimits,
-  cleanupExpiredTokens,
   deleteFileRowsByCodes,
   deleteUploadSession,
   ensureSchema,
   listExpiredFiles,
-  listExpiredUploads,
+  listUploadCleanupCandidates,
 } from './db';
 import { fileKey, thumbKey } from './utils';
 import { storageFor } from './storage';
@@ -34,22 +34,27 @@ export async function runMaintenance(env: Env): Promise<MaintenanceReport> {
       bucket.codes.push(f.code);
       byStore.set(f.storage, bucket);
     }
+    let progressed = 0;
     for (const [kind, bucket] of byStore) {
       try {
         if (bucket.fileKeys.length) await storageFor(env, kind === 'oss' ? 'oss' : 'r2').delete(bucket.fileKeys);
         await deleteFileRowsByCodes(env.DB, bucket.codes);
         expiredFiles += bucket.codes.length;
+        progressed += bucket.codes.length;
       } catch (e) {
         errors.push(`expired:${String(e)}`);
       }
     }
-    if (errors.length) break;
+    if (!progressed) break;
   }
 
   for (;;) {
-    const uploads = await listExpiredUploads(env.DB, 50);
+    const uploads = await listUploadCleanupCandidates(env.DB, 50);
     if (!uploads.length) break;
-    for (const session of uploads) {
+    let progressed = 0;
+    for (const candidate of uploads) {
+      const session = await claimUploadForCleanup(env.DB, candidate.id, Date.now()).catch(() => null);
+      if (!session) continue;
       try {
         const store = storageFor(env, session.storage);
         const key = fileKey(session.code);
@@ -57,14 +62,14 @@ export async function runMaintenance(env: Env): Promise<MaintenanceReport> {
         else await store.delete([key]).catch(() => {});
         await deleteUploadSession(env.DB, session.id);
         expiredUploads += 1;
+        progressed += 1;
       } catch (e) {
         errors.push(`upload:${String(e)}`);
       }
     }
-    if (errors.length) break;
+    if (!progressed) break;
   }
 
-  await cleanupExpiredTokens(env.DB).catch((e) => errors.push(`tokens:${String(e)}`));
   await cleanupExpiredRateLimits(env.DB).catch((e) => errors.push(`rate:${String(e)}`));
   return { expiredFiles, expiredUploads, errors };
 }

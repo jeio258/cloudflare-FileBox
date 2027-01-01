@@ -79,12 +79,6 @@ const DDL = [
     etag TEXT NOT NULL,
     PRIMARY KEY (upload_id, part_index)
   )`,
-  `CREATE TABLE IF NOT EXISTS download_tokens (
-    token TEXT PRIMARY KEY,
-    code TEXT NOT NULL,
-    expires_at INTEGER NOT NULL
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_download_tokens_expires ON download_tokens(expires_at)`,
   `CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -350,14 +344,6 @@ export async function deleteUploadSession(db: D1Database, id: string): Promise<v
   ]);
 }
 
-export async function listExpiredUploads(db: D1Database, limit = 50): Promise<UploadSession[]> {
-  const res = await db
-    .prepare('SELECT * FROM uploads WHERE expires_at <= ? ORDER BY expires_at ASC LIMIT ?')
-    .bind(Date.now(), limit)
-    .all<UploadDbRow>();
-  return (res.results ?? []).map(toUpload);
-}
-
 export async function saveUploadPart(
   db: D1Database,
   uploadId: string,
@@ -391,14 +377,13 @@ export async function completeUploadToFile(
 ): Promise<void> {
   const now = Date.now();
   try {
-    await db.batch([
+    const results = await db.batch([
       db.prepare('DELETE FROM files WHERE code = ? AND expire_at <= ?').bind(session.code, now),
-      db.prepare('DELETE FROM upload_parts WHERE upload_id = ?').bind(session.id),
-      db.prepare('DELETE FROM uploads WHERE id = ?').bind(session.id),
       db
         .prepare(
           `INSERT INTO files(code, name, size, mime, expire_at, max_downloads, downloads, created_at, ip, is_text, has_thumb, storage, text_body)
-           VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, '')`,
+           SELECT ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ''
+           WHERE EXISTS (SELECT 1 FROM uploads WHERE id = ?)`,
         )
         .bind(
           session.code,
@@ -411,8 +396,13 @@ export async function completeUploadToFile(
           session.clientIp,
           record.hasThumb ? 1 : 0,
           session.storage,
+          session.id,
         ),
+      db.prepare('DELETE FROM upload_parts WHERE upload_id = ?').bind(session.id),
+      db.prepare('DELETE FROM uploads WHERE id = ?').bind(session.id),
     ]);
+    const inserted = Number((results[1]?.meta?.changes ?? 0) as number);
+    if (inserted === 0) throw new HttpError(409, MESSAGES.uploadMissing);
   } catch (e) {
     if (/UNIQUE|constraint/i.test(String(e))) throw new HttpError(409, MESSAGES.codeTaken);
     throw e;
@@ -619,25 +609,44 @@ export async function getStorageUsed(db: D1Database): Promise<number> {
   return row?.used ?? 0;
 }
 
-export async function createDownloadToken(db: D1Database, code: string, ttlMs: number): Promise<string> {
-  const token = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '');
-  await db
-    .prepare('INSERT INTO download_tokens(token, code, expires_at) VALUES(?, ?, ?)')
-    .bind(token, code, Date.now() + ttlMs)
-    .run();
-  return token;
+export async function listUploadCleanupCandidates(db: D1Database, limit = 50): Promise<UploadSession[]> {
+  const res = await db
+    .prepare('SELECT * FROM uploads WHERE expires_at <= ? ORDER BY expires_at ASC LIMIT ?')
+    .bind(Date.now(), limit)
+    .all<UploadDbRow>();
+  return (res.results ?? []).map(toUpload);
 }
 
-export async function getDownloadToken(db: D1Database, token: string, code: string): Promise<boolean> {
-  const row = await db
-    .prepare('SELECT 1 AS hit FROM download_tokens WHERE token = ? AND code = ? AND expires_at > ?')
-    .bind(token, code, Date.now())
-    .first<{ hit: number }>();
-  return Boolean(row);
+export async function claimUploadForCleanup(
+  db: D1Database,
+  id: string,
+  expiredBefore?: number,
+): Promise<UploadSession | null> {
+  const stmt = expiredBefore === undefined
+    ? db.prepare('DELETE FROM uploads WHERE id = ? RETURNING *').bind(id)
+    : db.prepare('DELETE FROM uploads WHERE id = ? AND expires_at <= ? RETURNING *').bind(id, expiredBefore);
+  const row = await stmt.first<UploadDbRow>();
+  if (!row) return null;
+  await db.prepare('DELETE FROM upload_parts WHERE upload_id = ?').bind(id).run();
+  return toUpload(row);
 }
 
-export async function cleanupExpiredTokens(db: D1Database): Promise<void> {
-  await db.prepare('DELETE FROM download_tokens WHERE expires_at <= ?').bind(Date.now()).run();
+const SESSION_SECRET_KEY = 'session_secret';
+let cachedSessionSecret = '';
+
+export async function getSessionSecret(db: D1Database): Promise<string> {
+  if (cachedSessionSecret) return cachedSessionSecret;
+  const stored = await getSetting(db, SESSION_SECRET_KEY);
+  if (stored && stored.length >= 32) {
+    cachedSessionSecret = stored;
+    return stored;
+  }
+  const bytes = new Uint8Array(new ArrayBuffer(32));
+  crypto.getRandomValues(bytes);
+  const secret = Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+  await setSetting(db, SESSION_SECRET_KEY, secret);
+  cachedSessionSecret = secret;
+  return secret;
 }
 
 export async function cleanupExpiredRateLimits(db: D1Database): Promise<void> {

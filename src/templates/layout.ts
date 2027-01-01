@@ -37,55 +37,15 @@ export function layout(
   ${wallpaper ? `<style>body.bg-ready{background-image:url("${wallpaper}")}</style>` : ''}
 </head>
 <body>
-  <div class="nav-progress" id="navProgress" aria-hidden="true"></div>
-  <div class="container${wide ? ' container-wide' : ''}" id="pageRoot">
+  <div class="container${wide ? ' container-wide' : ''}">
     <main>${content}</main>
     ${footer}
   </div>
   <script>
   (function () {
-    var custom = ${wallpaper ? 'true' : 'false'};
-    var conn = navigator.connection || {};
-    var slow = conn.saveData || /(^|-)2g$|^3g$/.test(conn.effectiveType || '');
-    var narrow = window.matchMedia && window.matchMedia('(max-width: 640px)').matches;
-    if (!custom && (narrow || slow)) return;
     function paint() { document.body.classList.add('bg-ready'); }
     if ('requestIdleCallback' in window) requestIdleCallback(paint, { timeout: 2000 });
     else setTimeout(paint, 600);
-  })();
-  (function () {
-    var bar = document.getElementById('navProgress');
-    var root = document.getElementById('pageRoot');
-    if (!bar || !root) return;
-    var navigating = false;
-    function start() {
-      if (navigating) return;
-      navigating = true;
-      bar.setAttribute('data-active', '1');
-      root.classList.add('is-leaving');
-    }
-    function finish() {
-      navigating = false;
-      bar.setAttribute('data-active', '2');
-      root.classList.remove('is-leaving');
-      setTimeout(function () { bar.removeAttribute('data-active'); }, 260);
-    }
-    document.addEventListener('click', function (e) {
-      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-      if (!a) return;
-      if (a.target === '_blank' || a.hasAttribute('download')) return;
-      var href = a.getAttribute('href') || '';
-      if (!href || href.charAt(0) === '#' || /^(mailto|tel|javascript):/i.test(href)) return;
-      if (a.origin && a.origin !== location.origin) return;
-      start();
-    }, true);
-    document.addEventListener('submit', function (e) {
-      if (e.defaultPrevented) return;
-      start();
-    }, true);
-    window.addEventListener('pageshow', finish);
-    window.addEventListener('pagehide', function () { bar.removeAttribute('data-active'); });
   })();
   (function () {
     if (window.HTMLScriptElement && HTMLScriptElement.supports && HTMLScriptElement.supports('speculationrules')) return;

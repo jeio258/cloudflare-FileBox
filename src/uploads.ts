@@ -20,6 +20,7 @@ import {
 import { readRequestBytes } from './body';
 import { getConfig } from './config';
 import {
+  claimUploadForCleanup,
   codeInUse,
   completeUploadToFile,
   createUploadSession,
@@ -231,13 +232,12 @@ export async function completeUpload(env: Env, uploadId: string, request: Reques
 }
 
 export async function abortUpload(env: Env, uploadId: string): Promise<{ ok: true }> {
-  const session = await getUploadSession(env.DB, uploadId);
+  const session = await claimUploadForCleanup(env.DB, uploadId);
   if (session) {
     const store = storageFor(env, session.storage);
     const key = fileKey(session.code);
     if (session.remoteUploadId) await store.abortMultipart(key, session.remoteUploadId).catch(() => {});
     else await store.delete([key]).catch(() => {});
-    await deleteUploadSession(env.DB, session.id);
   }
   return { ok: true };
 }
