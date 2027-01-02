@@ -103,6 +103,10 @@ body.bg-ready {
   background-repeat: no-repeat;
 }
 
+@media (max-width: 640px) {
+  body.bg-ready { background-image: none; }
+}
+
 .container {
   max-width: 460px;
   margin: 0 auto;
@@ -242,7 +246,7 @@ body.bg-ready {
   padding: 10px 14px;
   border: 1px solid var(--color-rule);
   border-radius: var(--radius-control);
-  font-size: 15px;
+  font-size: 16px;
   font-family: var(--font-body);
   outline: none;
   transition: border-color var(--dur-short) var(--ease-out), box-shadow var(--dur-short) var(--ease-out);
@@ -773,7 +777,9 @@ a.fname:hover { text-decoration: underline; text-underline-offset: 2px; }
   .header h1 { grid-column: 1; grid-row: 1; font-size: 20px; }
   .header-actions { grid-column: 2; grid-row: 1; }
   .header p { grid-column: 1 / -1; grid-row: 2; font-size: 12px; margin-top: 0; }
-  .header-actions a { font-size: 12.5px; padding: 6px 8px; }
+  .header-actions a { font-size: 12.5px; padding: 10px 10px; }
+  .tab { padding: 12px 0; }
+  .btn-danger { padding: 10px 12px; }
 
   .filter-bar { grid-template-columns: minmax(0, 1fr); }
   .filter-actions { flex-direction: column; align-items: stretch; }

@@ -1,30 +1,26 @@
 import { Hono } from 'hono';
-import { cors } from 'hono/cors';
 import type { Env } from './types';
 import { getConfig } from './config';
-import { ensureSchema } from './db';
-import { runMaintenance } from './maintenance';
 import { errorPage } from './templates/pages';
 import { registerPageRoutes } from './routes/pages';
 import { registerStaticRoutes } from './routes/static';
 import { registerApiRoutes } from './routes/api';
 import { registerAdminRoutes } from './routes/admin';
-import { withResponseHeaders } from './respond';
+import { maybeCompress, withResponseHeaders } from './respond';
 import { MESSAGES, publicMessage, statusOf } from './utils';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 
-const app = new Hono<{ Bindings: Env }>();
+function errorsAsHtml(path: string): boolean {
+  return path === '/api/text' || path.startsWith('/api/text/') || path.startsWith('/api/download/') || path === '/api/download';
+}
 
-app.use('*', cors({ origin: 'self', allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'] }));
+export const app = new Hono<{ Bindings: Env }>();
+
 
 app.use('*', async (c, next) => {
   await next();
-  c.res = withResponseHeaders(c.res, { apiPath: c.req.path.startsWith('/api/'), env: c.env });
-});
-
-app.use('*', async (c, next) => {
-  await ensureSchema(c.env.DB);
-  await next();
+  const withHeaders = withResponseHeaders(c.res, { apiPath: c.req.path.startsWith('/api/'), env: c.env });
+  c.res = await maybeCompress(c.req.raw, withHeaders);
 });
 
 app.onError((err, c) => {
@@ -37,8 +33,7 @@ app.onError((err, c) => {
     }),
   );
   const status = statusOf(err, 500) as ContentfulStatusCode;
-  const isApi = c.req.path.startsWith('/api/') && !c.req.path.startsWith('/api/download') && !c.req.path.startsWith('/api/stream');
-  if (isApi) {
+  if (c.req.path.startsWith('/api/') && !errorsAsHtml(c.req.path)) {
     return withResponseHeaders(c.json({ error: publicMessage(err, MESSAGES.internal) }, status), {
       apiPath: true,
       varyOrigin: true,
@@ -63,21 +58,4 @@ app.all('*', async (c) => {
   return c.html(errorPage('页面不存在', '请检查地址是否正确', config.wallpaperUrl), 404);
 });
 
-export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    return app.fetch(request, env, ctx);
-  },
-
-  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(
-      (async () => {
-        try {
-          const report = await runMaintenance(env);
-          console.log(JSON.stringify({ event: 'scheduled_cleanup', ...report }));
-        } catch (e) {
-          console.error(JSON.stringify({ event: 'scheduled_cleanup_error', error: String(e) }));
-        }
-      })(),
-    );
-  },
-};
+export default app;

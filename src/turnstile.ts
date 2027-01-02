@@ -25,6 +25,7 @@ export async function assertTurnstile(
   const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
     method: 'POST',
     body: form,
+    signal: AbortSignal.timeout(5000),
   }).catch(() => null);
   const data = (await res?.json().catch(() => null)) as { success?: boolean } | null;
   if (!data?.success) throw new HttpError(403, MESSAGES.turnstileFailed);

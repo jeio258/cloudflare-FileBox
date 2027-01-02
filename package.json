@@ -1,6 +1,6 @@
 {
   "name": "cloudflare-filebox",
-  "version": "2.3.0",
+  "version": "2.6.1",
   "type": "module",
   "scripts": {
     "dev": "npm run build:client && wrangler dev",
@@ -10,16 +10,15 @@
     "build:client": "node scripts/build-client.mjs",
     "build:pages": "npm run build:client && node scripts/build-pages.mjs",
     "dev:pages": "npm run build:pages && wrangler pages dev dist-pages",
-    "deploy:pages": "npm run build:pages && wrangler pages deploy dist-pages"
+    "deploy:pages": "npm run build:pages && wrangler pages deploy dist-pages",
+    "build:edgeone": "npm run build:client && node scripts/build-edgeone.mjs"
   },
   "dependencies": {
     "hono": "^4.13.7",
     "qr": "^0.7.0"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20260724.1",
     "esbuild": "^0.28.2",
-    "playwright": "^1.62.1",
     "typescript": "^7.0.2",
     "wrangler": "^4.0.0"
   }

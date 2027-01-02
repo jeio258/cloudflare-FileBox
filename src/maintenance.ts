@@ -1,10 +1,8 @@
-import type { Env } from './types';
+import type { Env, StorageKind } from './types';
 import {
   claimUploadForCleanup,
   cleanupExpiredRateLimits,
   deleteFileRowsByCodes,
-  deleteUploadSession,
-  ensureSchema,
   listExpiredFiles,
   listUploadCleanupCandidates,
 } from './db';
@@ -18,7 +16,6 @@ export interface MaintenanceReport {
 }
 
 export async function runMaintenance(env: Env): Promise<MaintenanceReport> {
-  await ensureSchema(env.DB);
   const errors: string[] = [];
   let expiredFiles = 0;
   let expiredUploads = 0;
@@ -26,21 +23,22 @@ export async function runMaintenance(env: Env): Promise<MaintenanceReport> {
   for (;;) {
     const files = await listExpiredFiles(env.DB, 100);
     if (!files.length) break;
-    const byStore = new Map<string, { fileKeys: string[]; codes: string[] }>();
-    for (const f of files) {
-      const bucket = byStore.get(f.storage) ?? { fileKeys: [], codes: [] };
-      if (!f.isText) bucket.fileKeys.push(fileKey(f.code));
-      if (f.hasThumb) bucket.fileKeys.push(thumbKey(f.code));
-      bucket.codes.push(f.code);
-      byStore.set(f.storage, bucket);
+    const groups = new Map<StorageKind, { keys: string[]; codes: string[] }>();
+    for (const file of files) {
+      const group = groups.get(file.storage) ?? { keys: [], codes: [] };
+      if (!file.isText) group.keys.push(fileKey(file.code));
+      if (file.hasThumb) group.keys.push(thumbKey(file.code));
+      group.codes.push(file.code);
+      groups.set(file.storage, group);
     }
     let progressed = 0;
-    for (const [kind, bucket] of byStore) {
+    for (const [kind, group] of groups) {
       try {
-        if (bucket.fileKeys.length) await storageFor(env, kind === 'oss' ? 'oss' : 'r2').delete(bucket.fileKeys);
-        await deleteFileRowsByCodes(env.DB, bucket.codes);
-        expiredFiles += bucket.codes.length;
-        progressed += bucket.codes.length;
+        const storage = storageFor(env, kind);
+        if (storage && group.keys.length) await storage.delete(group.keys);
+        await deleteFileRowsByCodes(env.DB, group.codes);
+        expiredFiles += group.codes.length;
+        progressed += group.codes.length;
       } catch (e) {
         errors.push(`expired:${String(e)}`);
       }
@@ -49,20 +47,20 @@ export async function runMaintenance(env: Env): Promise<MaintenanceReport> {
   }
 
   for (;;) {
-    const uploads = await listUploadCleanupCandidates(env.DB, 50);
-    if (!uploads.length) break;
+    const candidates = await listUploadCleanupCandidates(env.DB, 50);
+    if (!candidates.length) break;
     let progressed = 0;
-    for (const candidate of uploads) {
+    for (const candidate of candidates) {
       const session = await claimUploadForCleanup(env.DB, candidate.id, Date.now()).catch(() => null);
       if (!session) continue;
+      progressed += 1;
+      expiredUploads += 1;
+      const storage = storageFor(env, session.storage);
+      if (!storage) continue;
       try {
-        const store = storageFor(env, session.storage);
         const key = fileKey(session.code);
-        if (session.remoteUploadId) await store.abortMultipart(key, session.remoteUploadId).catch(() => {});
-        else await store.delete([key]).catch(() => {});
-        await deleteUploadSession(env.DB, session.id);
-        expiredUploads += 1;
-        progressed += 1;
+        if (session.remoteUploadId) await storage.abortMultipart(key, session.remoteUploadId).catch(() => {});
+        else await storage.delete([key]).catch(() => {});
       } catch (e) {
         errors.push(`upload:${String(e)}`);
       }

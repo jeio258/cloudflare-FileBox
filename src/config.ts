@@ -1,4 +1,4 @@
-import type { Env, RuntimeConfig } from './types';
+import type { ConfigPatch, Env, RuntimeConfig } from './types';
 import { getSettings, setSettings } from './db';
 import {
   DEFAULT_EXPIRE_DAYS,
@@ -16,11 +16,11 @@ export const CONFIG_KEYS = {
   maxTotalStorage: 'max_total_storage',
   turnstileEnabled: 'turnstile_enabled',
   wallpaperUrl: 'wallpaper_url',
-  passwordHash: 'admin_password_hash',
 } as const;
 
-export const CONFIG_READ_KEYS = Object.values(CONFIG_KEYS).filter((key) => key !== CONFIG_KEYS.passwordHash);
-const CONFIG_TTL_MS = 5000;
+export const CONFIG_READ_KEYS = Object.values(CONFIG_KEYS);
+
+const CONFIG_TTL_MS = 60_000;
 let configCache: { at: number; value: RuntimeConfig } | null = null;
 
 function normalizeWallpaperUrl(raw: string): string {
@@ -45,10 +45,7 @@ export function configFromSettings(settings: Record<string, string>): RuntimeCon
       MAX_CONFIG_EXPIRE_DAYS,
     ),
     openUpload: (settings[CONFIG_KEYS.openUpload] ?? '1') !== '0',
-    maxTotalStorage: Math.min(
-      toBoundedInt(settings[CONFIG_KEYS.maxTotalStorage], 0, MAX_TOTAL_STORAGE),
-      MAX_TOTAL_STORAGE,
-    ),
+    maxTotalStorage: toBoundedInt(settings[CONFIG_KEYS.maxTotalStorage], 0, MAX_TOTAL_STORAGE),
     turnstileEnabled: (settings[CONFIG_KEYS.turnstileEnabled] ?? '0') === '1',
     wallpaperUrl: normalizeWallpaperUrl(settings[CONFIG_KEYS.wallpaperUrl] ?? ''),
   };
@@ -57,58 +54,45 @@ export function configFromSettings(settings: Record<string, string>): RuntimeCon
 export async function getConfig(env: Env): Promise<RuntimeConfig> {
   const now = Date.now();
   if (configCache && now - configCache.at < CONFIG_TTL_MS) return configCache.value;
-  let settings: Record<string, string> = {};
   try {
-    settings = await getSettings(env.DB, CONFIG_READ_KEYS);
-  } catch {
+    const settings = await getSettings(env.DB, CONFIG_READ_KEYS);
+    const value = configFromSettings(settings);
+    configCache = { at: now, value };
+    return value;
+  } catch (err) {
+    if (configCache) return configCache.value;
+    throw err;
   }
-  const value = configFromSettings(settings);
-  configCache = { at: now, value };
-  return value;
 }
 
-export async function updateConfig(env: Env, patch: Record<string, unknown>): Promise<RuntimeConfig> {
-  const current = await getConfig(env);
+export async function updateConfig(env: Env, patch: ConfigPatch): Promise<RuntimeConfig> {
   const entries: { key: string; value: string }[] = [];
-  const toBool = (v: unknown) => v === true || v === 1 || v === '1' || v === 'true';
-
-  if (patch.maxFileSize !== undefined) {
+  if (patch.maxSize !== undefined && Number.isFinite(patch.maxSize)) {
     entries.push({
       key: CONFIG_KEYS.maxSize,
-      value: String(toBoundedInt(patch.maxFileSize, current.maxSize, MAX_CONFIG_SIZE)),
+      value: String(Math.min(Math.max(1, Math.trunc(patch.maxSize)), MAX_CONFIG_SIZE)),
     });
   }
-  if (patch.defaultExpireDays !== undefined) {
+  if (patch.defaultExpireDays !== undefined && Number.isFinite(patch.defaultExpireDays)) {
     entries.push({
       key: CONFIG_KEYS.defaultExpireDays,
-      value: String(toBoundedInt(patch.defaultExpireDays, current.defaultExpireDays, MAX_CONFIG_EXPIRE_DAYS)),
+      value: String(Math.min(Math.max(1, Math.trunc(patch.defaultExpireDays)), MAX_CONFIG_EXPIRE_DAYS)),
     });
   }
   if (patch.openUpload !== undefined) {
-    entries.push({ key: CONFIG_KEYS.openUpload, value: toBool(patch.openUpload) ? '1' : '0' });
+    entries.push({ key: CONFIG_KEYS.openUpload, value: patch.openUpload ? '1' : '0' });
   }
-  if (patch.maxTotalStorage !== undefined) {
-    const raw = String(patch.maxTotalStorage ?? '').trim();
-    if (raw === '' || raw === '0') entries.push({ key: CONFIG_KEYS.maxTotalStorage, value: '0' });
-    else {
-      const n = Number(raw);
-      if (Number.isFinite(n) && n > 0) {
-        entries.push({ key: CONFIG_KEYS.maxTotalStorage, value: String(Math.min(Math.floor(n), MAX_TOTAL_STORAGE)) });
-      }
-    }
+  if (patch.maxTotalStorage !== undefined && Number.isFinite(patch.maxTotalStorage)) {
+    const clamped = Math.min(Math.max(0, Math.trunc(patch.maxTotalStorage)), MAX_TOTAL_STORAGE);
+    entries.push({ key: CONFIG_KEYS.maxTotalStorage, value: String(clamped) });
   }
   if (patch.turnstileEnabled !== undefined) {
-    entries.push({ key: CONFIG_KEYS.turnstileEnabled, value: toBool(patch.turnstileEnabled) ? '1' : '0' });
+    entries.push({ key: CONFIG_KEYS.turnstileEnabled, value: patch.turnstileEnabled ? '1' : '0' });
   }
   if (patch.wallpaperUrl !== undefined) {
-    const raw = String(patch.wallpaperUrl ?? '').trim();
-    entries.push({ key: CONFIG_KEYS.wallpaperUrl, value: raw ? normalizeWallpaperUrl(raw) : '' });
+    entries.push({ key: CONFIG_KEYS.wallpaperUrl, value: normalizeWallpaperUrl(patch.wallpaperUrl) });
   }
   await setSettings(env.DB, entries);
   configCache = null;
   return getConfig(env);
-}
-
-export function clearConfigCache(): void {
-  configCache = null;
 }

@@ -1,15 +1,20 @@
-import { HttpError } from './utils';
+import { HttpError, MAX_JSON_BODY_BYTES, MESSAGES } from './utils';
 
-export function contentLengthOf(headers: Headers): number | null {
+function declaredLength(headers: Headers): number | null {
   const raw = headers.get('content-length');
   if (raw === null || !/^\d+$/.test(raw)) return null;
   const n = Number(raw);
   return Number.isSafeInteger(n) ? n : null;
 }
 
-function assertDeclaredLength(headers: Headers, maxBytes: number, message: () => string): void {
-  const declared = contentLengthOf(headers);
-  if (declared !== null && declared > maxBytes) throw new HttpError(413, message());
+export function assertDeclaredSize(
+  request: Request,
+  maxBytes: number,
+  tooLarge: string | ((maxBytes: number) => string),
+): void {
+  const declared = declaredLength(request.headers);
+  if (declared === null || declared <= maxBytes) return;
+  throw new HttpError(413, typeof tooLarge === 'function' ? tooLarge(maxBytes) : tooLarge);
 }
 
 export async function readRequestBytes(
@@ -17,31 +22,33 @@ export async function readRequestBytes(
   maxBytes: number,
   tooLarge: string | ((maxBytes: number) => string),
 ): Promise<Uint8Array> {
-  const message = () => (typeof tooLarge === 'function' ? tooLarge(maxBytes) : tooLarge);
-  assertDeclaredLength(request.headers, maxBytes, message);
+  assertDeclaredSize(request, maxBytes, tooLarge);
+  const buffer = await request.arrayBuffer();
+  if (buffer.byteLength > maxBytes) {
+    throw new HttpError(413, typeof tooLarge === 'function' ? tooLarge(maxBytes) : tooLarge);
+  }
+  return new Uint8Array(buffer);
+}
 
-  const body = request.body;
-  if (!body) return new Uint8Array(0);
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!value || value.byteLength === 0) continue;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
-      throw new HttpError(413, message());
-    }
-    chunks.push(value);
+export async function readJsonBody(
+  request: Request,
+  optional = false,
+): Promise<Record<string, unknown>> {
+  const tooLarge = (max: number) => MESSAGES.bodyTooLarge(Math.floor(max / 1024));
+  assertDeclaredSize(request, MAX_JSON_BODY_BYTES, tooLarge);
+  const buffer = await request.arrayBuffer();
+  if (!buffer.byteLength) {
+    if (optional) return {};
+    throw new HttpError(422, MESSAGES.bodyRequired);
   }
-  if (!total) return new Uint8Array(0);
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
+  if (buffer.byteLength > MAX_JSON_BODY_BYTES) {
+    throw new HttpError(413, tooLarge(MAX_JSON_BODY_BYTES));
   }
-  return out;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(buffer)) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+  } catch {
+  }
+  if (optional) return {};
+  throw new HttpError(422, MESSAGES.bodyRequired);
 }

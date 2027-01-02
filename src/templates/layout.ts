@@ -26,11 +26,11 @@ export function layout(
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#101012" media="(prefers-color-scheme: dark)">
-  <title>${title}</title>
+  <title>${escapeHtml(title)}</title>
   <meta name="description" content="${escapeHtml(description)}">
   <link rel="icon" href="https://q1.qlogo.cn/g?b=qq&nk=2847495839&s=100">
   <script type="speculationrules">
-  {"prefetch":[{"source":"document","where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":"/api/*"}},{"not":{"href_matches":"/admin/logout*"}},{"not":{"href_matches":"/admin/delete/*"}},{"not":{"href_matches":"/admin/cleanup*"}}]},"eagerness":"moderate"}]}
+  {"prefetch":[{"source":"document","where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":"/api/*"}},{"not":{"href_matches":"/admin/logout*"}},{"not":{"href_matches":"/admin/delete/*"}},{"not":{"href_matches":"/admin/cleanup*"}},{"not":{"href_matches":"/r/*"}}]},"eagerness":"moderate"}]}
   </script>
   <style>${STYLE_MIN}</style>
   ${headExtra}
@@ -55,7 +55,7 @@ export function layout(
       if (!a || a.target === '_blank' || a.hasAttribute('download')) return;
       if (a.origin !== location.origin) return;
       var href = a.getAttribute('href') || '';
-      if (!href || href.charAt(0) === '#' || href.indexOf('/api/') === 0 || /logout|delete|cleanup/.test(href)) return;
+      if (!href || href.charAt(0) === '#' || href.indexOf('/api/') === 0 || href.indexOf('/r/') === 0 || /logout|delete|cleanup/.test(href)) return;
       if (seen[href]) return;
       seen[href] = 1;
       var l = document.createElement('link');

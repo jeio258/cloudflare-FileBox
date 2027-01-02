@@ -1,0 +1,6 @@
+{
+  "nodeVersion": 20,
+  "cloudFunctions": {
+    "maxDuration": 120
+  }
+}

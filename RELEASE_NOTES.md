@@ -1,5 +1,58 @@
 # 更新日志
 
+## 2.6.1
+
+- 首页边缘缓存由 `s-maxage=30` 提升到 `max-age=300`、`stale-while-revalidate=600`，提高边缘命中率。
+- 非文本取件页改为可边缘缓存：`public, max-age=0, s-maxage=30, stale-while-revalidate=60`（文本取件页保持不缓存以保证查看计数准确）。
+- HTML 响应在回源未命中时启用 gzip 压缩（带 `Vary: Accept-Encoding`），缩小首包体积。
+- 实例内运行配置缓存由 5 秒延长到 60 秒，减少回源时 D1 查询次数。
+- 二维码编码模块改为按需动态加载，降低函数冷启动初始化开销。
+
+## 2.6.0
+
+- 恢复双平台部署支持：同一套代码同时适配 Cloudflare Workers / Pages 与 EdgeOne Makers。
+- 新增 D1 绑定适配层（`src/d1-binding.ts`），Cloudflare 直接使用 D1 绑定，EdgeOne 继续通过 HTTP 接口访问 D1。
+- 恢复 Cloudflare R2 绑定回退：未配置 S3 兼容存储时，使用 R2 绑定分片直传（`PUT /api/uploads/:id/parts/:index`）与签名会话流式下载（`GET /api/stream/:code`），配置 S3 时仍走预签名直传与 302 直链。
+- 恢复 Cloudflare Cache API 边缘缓存（支持时使用，不支持时退化为 `Cache-Control` 响应头）与 `waitUntil` 后台任务。
+- 新增 Cloudflare Workers 入口（`entries/workers.ts`，含 30 分钟 Cron 清理）、Pages 入口（`entries/pages.ts`，请求触发清理）、`wrangler.jsonc`、`scripts/build-pages.mjs`、`scripts/preflight.mjs` 及对应 npm 脚本。
+- 保留 2.5.1 全部修复与 EdgeOne 部署能力。
+
+## 2.5.1
+
+- 修复 S3 删除对象时未正确计算/携带 MD5 校验导致删除失败的问题。
+- 配置读取失败改为 fail-closed，避免异常配置下放行请求。
+- 维护任务改为可靠执行，确保定时与触发清理生效。
+- 客户端 IP 仅采信可信来源，避免伪造 IP 绕过限流。
+- 预取与 HEAD 请求不再消耗文本下载/访问次数。
+- 缩略图上传纳入上传策略校验。
+- 上游请求增加超时控制，避免长时间挂起。
+- 移除无效的 CORS 中间件。
+- 补全 CSP 响应头策略。
+- 合并 D1 往返查询，减少数据库请求次数。
+- 对 LIKE 查询输入进行转义。
+- 调整移动端输入框与点击热区。
+- 修复缩略图生成与写入竞态。
+- 移除未使用的 devDependency `playwright`，开启 TypeScript `noUnusedLocals` / `noUnusedParameters` 检查。
+
+## 2.5.0
+
+- 契约级重构：统一配置、类型、请求体解析与存储接口，删除 `src/storage.ts`、`src/cache.ts`、`src/jwt.ts` 及所有不再使用的工具函数与消息常量。
+- 存储层收敛为单一 S3 客户端 `src/s3.ts`：上传全部预签名直传，下载与缩略图统一 302 预签名直链；移除未配置存储时的分支与重复适配接口。
+- 上传完成严格校验分片：分片号必须在 `1..totalParts` 内、不重复且完整覆盖；移除旧的非预签名分片分支与相关前端代码。
+- 管理员认证只读取 `ADMIN_PASSWORD` 环境变量，移除 D1 密码哈希读取路径与未使用配置键。
+- 修复：下载先完成预签名再计数；缩略图并发写入不再误删已成功对象；维护任务在文件记录所属存储与当前配置不一致时仍能清理记录；维护触发优先使用运行时 `waitUntil`。
+- 接口约定收敛：上传/文本有效期字段统一为 `expire_style`、`expire_value`、`max_downloads`；错误响应按 JSON（`/api/*`）与 HTML（`/api/download`、`/api/text`）两类路径统一处理；移除 `/api/health?rate=1`。
+- 文案与结构与文档同步更新，版本号更新为 2.5.0。
+
+## 2.4.0
+
+- 部署平台迁移至 EdgeOne Makers：入口为 Node.js 20 云函数 `onRequest`，构建产出 `cloud-functions/index.js` 与 `cloud-functions/[[default]].js`，附带 `edgeone.json`。
+- 数据层改为通过 HTTPS 访问 Cloudflare D1（`/query`、`/query/batch`），新增 `src/d1-http.ts`；移除 D1 绑定与 R2 绑定后备路径。
+- 存储层只保留 S3 兼容客户端：上传全部走预签名直传（单文件或 8MiB 分片），下载与缩略图统一 302 到预签名直链；删除 Worker 侧分片上传接口、`/api/stream` 会话 Cookie 与 `download_tokens` 相关会话逻辑、`upload_parts` 相关读写。
+- 缓存层改为输出 `Cache-Control` 头，移除 Cloudflare Cache API 依赖；请求体读取改用 `arrayBuffer()` 并校验长度上限。
+- 删除 `wrangler.jsonc`、Cloudflare Pages 入口与构建脚本、`src/jwt.ts` 及未使用的工具函数。
+- 阿里云 OSS Bucket `fileboxs` 的 CORS 新增 EdgeOne 站点来源。
+
 ## 2.3.0
 
 - 下载会话改为 HMAC-SHA256 签名的短期 JWT Cookie：`/api/download/:code` 计数一次后签发会话，`/api/stream/:code` 与 Range 重试复用会话不再重复计数；删除 `download_tokens` 表与相关读写。

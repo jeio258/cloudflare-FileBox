@@ -6,14 +6,16 @@ import { IMMUTABLE_CACHE } from '../respond';
 
 export function registerStaticRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get('/static/home.js', (c) =>
-    cachedAsset(c, async () =>
-      new Response(HOME_JS_MIN, {
-        headers: {
-          'Content-Type': 'application/javascript; charset=utf-8',
-          'Cache-Control': IMMUTABLE_CACHE,
-          'X-Content-Type-Options': 'nosniff',
-        },
-      }),
+    cachedAsset(
+      c,
+      async () =>
+        new Response(HOME_JS_MIN, {
+          headers: {
+            'Content-Type': 'application/javascript; charset=utf-8',
+            'Cache-Control': IMMUTABLE_CACHE,
+            'X-Content-Type-Options': 'nosniff',
+          },
+        }),
     ),
   );
 }

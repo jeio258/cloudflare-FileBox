@@ -1,6 +1,6 @@
 {
   "name": "cloudflare-filebox",
-  "main": "src/index.ts",
+  "main": "entries/workers.ts",
   "account_id": "ea2143f29e816a521fc066bda417c798",
   "compatibility_date": "2025-08-16",
   "compatibility_flags": ["nodejs_compat"],

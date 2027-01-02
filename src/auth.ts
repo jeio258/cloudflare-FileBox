@@ -13,7 +13,6 @@ import {
 } from './utils';
 import { getSetting, setSetting } from './db';
 import { allowRate } from './rate';
-import { CONFIG_KEYS } from './config';
 
 type Ctx = Context<{ Bindings: Env }>;
 export const SESSION_KEY = 'admin_session';
@@ -22,29 +21,15 @@ export type LoginResult =
   | { success: true }
   | { success: false; error: string; status: 401 | 429 };
 
-let cachedEnvHash: { password: string; hash: string } | null = null;
+let cachedHash: { password: string; hash: string } | null = null;
 
-async function resolvePasswordHashes(env: Env): Promise<string[]> {
-  const hashes: string[] = [];
-  if (env.ADMIN_PASSWORD) {
-    if (cachedEnvHash?.password !== env.ADMIN_PASSWORD) {
-      cachedEnvHash = { password: env.ADMIN_PASSWORD, hash: await hashPassword(env.ADMIN_PASSWORD) };
-    }
-    hashes.push(cachedEnvHash.hash);
+async function configuredPasswordHash(env: Env): Promise<string | null> {
+  const password = env.ADMIN_PASSWORD;
+  if (!password) return null;
+  if (cachedHash?.password !== password) {
+    cachedHash = { password, hash: await hashPassword(password) };
   }
-  const stored = await getSetting(env.DB, CONFIG_KEYS.passwordHash).catch(() => null);
-  if (stored) hashes.push(stored);
-  return [...new Set(hashes)];
-}
-
-async function verifyPassword(input: string, hashes: string[]): Promise<boolean> {
-  if (!hashes.length) return false;
-  const hash = await hashPassword(input);
-  return hashes.some((expected) => timingSafeCompare(hash, expected));
-}
-
-export async function isAdminPasswordConfigured(env: Env): Promise<boolean> {
-  return (await resolvePasswordHashes(env).catch(() => [])).length > 0;
+  return cachedHash.hash;
 }
 
 function candidateTokens(request: Request): string[] {
@@ -91,13 +76,13 @@ export async function isAdminAuthed(c: Ctx, env: Env): Promise<boolean> {
 }
 
 export async function login(c: Ctx, env: Env, inputPassword: string): Promise<LoginResult> {
-  const hashes = await resolvePasswordHashes(env);
-  if (!hashes.length) return { success: false, error: MESSAGES.passwordUnconfigured, status: 401 };
+  const expected = await configuredPasswordHash(env);
+  if (!expected) return { success: false, error: MESSAGES.passwordUnconfigured, status: 401 };
   const ip = getClientIp(c.req.raw.headers) || 'unknown';
   if (!(await allowRate(env.DB, 'login', ip))) {
     return { success: false, error: RATE_LIMITS.login.message, status: 429 };
   }
-  if (!(await verifyPassword(inputPassword, hashes))) {
+  if (!timingSafeCompare(await hashPassword(inputPassword), expected)) {
     return { success: false, error: MESSAGES.passwordWrong, status: 401 };
   }
   const token = crypto.randomUUID();

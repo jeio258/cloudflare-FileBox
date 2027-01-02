@@ -1,6 +1,6 @@
 import type { Context } from 'hono';
 import type { Env } from './types';
-import { deferTask } from './respond';
+import { cachePublic } from './respond';
 
 type Ctx = Context<{ Bindings: Env }>;
 
@@ -15,11 +15,15 @@ export interface CachedOptions {
 
 const CACHED_AT_HEADER = 'x-fcb-cached-at';
 
+function hasEdgeCache(): boolean {
+  return typeof caches !== 'undefined' && typeof caches.open === 'function';
+}
+
 function cacheable(c: Ctx): boolean {
   if (c.req.method !== 'GET') return false;
   if (c.req.header('Authorization') || c.req.header('Cookie')) return false;
-  const cacheControl = c.req.header('Cache-Control');
-  return !cacheControl || !/no-store|no-cache/i.test(cacheControl);
+  const control = c.req.header('Cache-Control');
+  return !control || !/no-store|no-cache/i.test(control);
 }
 
 function stripMeta(res: Response): Response {
@@ -33,6 +37,16 @@ function buildCacheEntry(res: Response, headers: Headers): Response {
   const cacheHeaders = new Headers(headers);
   cacheHeaders.set(CACHED_AT_HEADER, String(Date.now()));
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: cacheHeaders });
+}
+
+function deferTask(c: Ctx, task: Promise<unknown>): Promise<void> {
+  const safe = task.then(() => undefined, () => undefined);
+  try {
+    c.executionCtx.waitUntil(safe);
+    return Promise.resolve();
+  } catch {
+    return safe;
+  }
 }
 
 interface InternalCachedOptions extends CachedOptions {
@@ -59,14 +73,11 @@ async function serveCache(
   const hit = await cache.match(key).catch(() => undefined);
   if (hit) {
     if (!opts.swr) return stripMeta(hit);
-
     const storedAt = Number(hit.headers.get(CACHED_AT_HEADER));
     if (Number.isFinite(storedAt) && storedAt > 0) {
-      const ttlMs = opts.ttlMs;
-      const swrMs = opts.swr * 1000;
       const ageMs = Date.now() - storedAt;
-      if (ageMs <= ttlMs) return stripMeta(hit);
-      if (ageMs <= ttlMs + swrMs) {
+      if (ageMs <= opts.ttlMs) return stripMeta(hit);
+      if (ageMs <= opts.ttlMs + opts.swr * 1000) {
         const revalidate = (async () => {
           try {
             const res = await render();
@@ -83,16 +94,11 @@ async function serveCache(
 
   const res = await render();
   if (res.status !== 200) return res;
-
   const headers = headersOf(res);
   const toCache = buildCacheEntry(res, headers);
   const returnHeaders = new Headers(headers);
   returnHeaders.delete(CACHED_AT_HEADER);
-  const toReturn = new Response(toCache.clone().body, {
-    status: res.status,
-    statusText: res.statusText,
-    headers: returnHeaders,
-  });
+  const toReturn = new Response(toCache.clone().body, { status: res.status, statusText: res.statusText, headers: returnHeaders });
   await deferTask(c, cache.put(key, toCache).catch(() => {}));
   return toReturn;
 }
@@ -103,8 +109,8 @@ export function cached(
   render: () => Promise<Response>,
   opts: CachedOptions = {},
 ): Promise<Response> {
-  const internal: InternalCachedOptions = { ...opts, ttlMs: ttl * 1000 };
-  return serveCache(c, render, internal, (res) => {
+  if (!hasEdgeCache()) return render().then((res) => cachePublic(res, ttl, opts.swr));
+  return serveCache(c, render, { ...opts, ttlMs: ttl * 1000 }, (res) => {
     const headers = new Headers(res.headers);
     headers.set('Cache-Control', cacheControl(ttl, opts.swr));
     return headers;
@@ -112,11 +118,6 @@ export function cached(
 }
 
 export function cachedAsset(c: Ctx, render: () => Promise<Response>): Promise<Response> {
+  if (!hasEdgeCache()) return render();
   return serveCache(c, render, { ttlMs: 0 }, (res) => new Headers(res.headers));
-}
-
-export async function purgeEdge(c: Ctx, paths: string[]): Promise<void> {
-  const origin = new URL(c.req.url).origin;
-  const cache = await caches.open('fcb-edge');
-  await Promise.all(paths.map((p) => cache.delete(new Request(origin + p)).catch(() => false)));
 }

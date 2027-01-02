@@ -354,13 +354,15 @@ const HOME_SCRIPT = `
 
     function uploadThumb(file, code) {
       var job = thumbJobs[thumbJobKey(file)];
-      if (!job) return;
-      job.then(function (blob) {
+      if (!job) return Promise.resolve();
+      var request = job.then(function (blob) {
         if (!blob) return;
-        var opts = { method: 'POST', body: blob };
-        if (blob.size <= 61440) opts.keepalive = true;
-        fetch('/api/thumb/' + encodeURIComponent(code), opts).catch(function () {});
+        return fetch('/api/thumb/' + encodeURIComponent(code), { method: 'POST', body: blob }).catch(function () {});
       }).catch(function () {});
+      return Promise.race([
+        request,
+        new Promise(function (resolve) { setTimeout(resolve, 5000); })
+      ]).catch(function () {});
     }
 
     function uploadFile(file, params, customCode) {
@@ -384,8 +386,8 @@ const HOME_SCRIPT = `
       }).then(function (plan) {
         var uploadId = plan.uploadId;
         var completeBody = {};
-        var chain = Promise.resolve();
-        if (plan.mode === 'single' && plan.uploadUrl) {
+        var chain;
+        if (plan.mode === 'single') {
           chain = withRetry(function () {
             return xhrRequest('PUT', plan.uploadUrl, file, {});
           }, attempts);
@@ -442,8 +444,7 @@ const HOME_SCRIPT = `
           fetch('/api/uploads/' + encodeURIComponent(uploadId) + '/abort', { method: 'POST' }).catch(function () {});
           throw err;
         }).then(function (result) {
-          uploadThumb(file, result.code);
-          return result;
+          return uploadThumb(file, result.code).then(function () { return result; });
         });
       });
     }

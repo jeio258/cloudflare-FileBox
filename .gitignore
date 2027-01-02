@@ -7,3 +7,9 @@ dist-pages/
 .wrangler/
 *.bak
 worker-configuration.d.ts
+
+# Tencent Cloud EdgeOne
+.env
+.edgeone/*
+.tef_dist/*
+cloud-functions/

@@ -13,18 +13,16 @@ import {
 import { downloadResponse, streamResponse } from '../download';
 import { getConfig } from '../config';
 import { errorPage } from '../templates/pages';
-import { jsonResponse, pathParam } from '../respond';
-import { HttpError, MESSAGES, getClientIp, publicMessage, statusOf } from '../utils';
+import { pathParam } from '../respond';
+import { HttpError, MESSAGES, publicMessage, statusOf } from '../utils';
 import { turnstileConfigured } from '../turnstile';
-import { allowRate } from '../rate';
 import { primaryStorageKind } from '../storage';
 
 export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
   app.post('/api/uploads/plan', async (c) => c.json(await planUpload(c.env, c.req.raw)));
 
   app.post('/api/uploads/:id/complete', async (c) => {
-    const id = pathParam(c, 'id');
-    return c.json(await completeUpload(c.env, id, c.req.raw));
+    return c.json(await completeUpload(c.env, pathParam(c, 'id'), c.req.raw));
   });
 
   app.post('/api/uploads/:id/abort', async (c) => c.json(await abortUpload(c.env, pathParam(c, 'id'))));
@@ -47,8 +45,7 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
   });
 
   app.post('/api/thumb/:code', async (c) => {
-    const code = pathParam(c, 'code');
-    return c.json(await saveThumb(c.env, code, c.req.raw));
+    return c.json(await saveThumb(c.env, pathParam(c, 'code'), c.req.raw));
   });
 
   app.get('/api/thumb/:code', async (c) => {
@@ -67,12 +64,7 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
 
   app.get('/api/health', async (c) => {
     const config = await getConfig(c.env);
-    const check = c.req.query('rate') === '1';
-    if (check) {
-      const ok = await allowRate(c.env.DB, 'lookup', getClientIp(c.req.raw.headers) || 'unknown');
-      return jsonResponse({ ok, rate: ok });
-    }
-    return jsonResponse({
+    return c.json({
       ok: true,
       storage: primaryStorageKind(c.env),
       maxFileSize: config.maxSize,
@@ -82,4 +74,3 @@ export function registerApiRoutes(app: Hono<{ Bindings: Env }>): void {
     });
   });
 }
-

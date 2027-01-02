@@ -1,3 +1,5 @@
+import type { RuntimeConfig } from './types';
+
 export const CHUNK_SIZE = 8 * 1024 * 1024;
 export const CODE_LENGTH = 5;
 export const ADMIN_PAGE_SIZE = 50;
@@ -7,12 +9,11 @@ export const MAX_CONFIG_SIZE = 1024 * 1024 * 1024;
 export const MAX_CONFIG_EXPIRE_DAYS = 3650;
 export const MAX_TOTAL_STORAGE = 10 * 1024 * 1024 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 512 * 1024;
-export const MAX_TEXT_BODY_BYTES = MAX_TEXT_BYTES * 4 + 64 * 1024;
+export const MAX_TEXT_FORM_BYTES = MAX_TEXT_BYTES * 4 + 64 * 1024;
 export const MAX_JSON_BODY_BYTES = 64 * 1024;
 export const MAX_THUMB_BYTES = 128 * 1024;
 export const MAX_EXPIRE_DAYS = 100 * 365;
 export const RATE_WINDOW_MS = 60_000;
-export const CODE_RESERVATION_MS = 30 * 60_000;
 export const UPLOAD_SESSION_TTL_MS = 30 * 60_000;
 export const DOWNLOAD_SESSION_TTL_MS = 60 * 60_000;
 export const ADMIN_TOKEN_KEY = 'filebox_admin';
@@ -21,8 +22,6 @@ export const FILE_PREFIX = 'file:';
 export const THUMB_PREFIX = 'thumb:';
 export const fileKey = (code: string) => `${FILE_PREFIX}${code}`;
 export const thumbKey = (code: string) => `${THUMB_PREFIX}${code}`;
-export const stripFilePrefix = (key: string) => key.slice(FILE_PREFIX.length);
-export const stripThumbPrefix = (key: string) => key.slice(THUMB_PREFIX.length);
 
 export const RATE_LIMITS = {
   upload: { bucket: 'upload', max: 10, message: '上传过于频繁，请稍后再试' },
@@ -36,10 +35,8 @@ export const MESSAGES = {
   codeFormat: '取件码必须为 5 位数字',
   codeTaken: '取件码已被占用',
   codeGenerateFailed: '无法生成唯一取件码',
-  missingCode: '缺少取件码',
   uploadMissing: '上传任务不存在或已过期',
   uploadPartInvalid: '无效的分片序号',
-  uploadPartEmpty: '分片内容为空',
   uploadPartTooLarge: '分片大小超出限制',
   uploadPartMismatch: '分片大小与声明不一致',
   uploadPartMissing: (n: number) => `缺少第 ${n} 片，请先上传`,
@@ -47,22 +44,20 @@ export const MESSAGES = {
   turnstileRequired: '请先完成人机校验',
   turnstileFailed: '人机校验未通过，请重试',
   uploadDisabled: '游客上传已关闭，请先登录',
+  storageUnconfigured: '存储服务未配置',
   bodyRequired: '请求体不能为空',
+  bodyTooLarge: (maxKb: number) => `请求体过大，最大支持 ${maxKb}KB`,
   notFound: '文件不存在或已过期',
   maxExceeded: '已达最大下载次数',
   thumbExists: '缩略图已存在',
   thumbEmpty: '缩略图为空',
   thumbTooLarge: '缩略图过大',
   thumbNotWebp: '缩略图必须是 WEBP',
-  rangeNotSatisfiable: '请求范围无效',
   textEmpty: '文本内容不能为空',
   textTooLong: (maxKb: number) => `文本过长，最大支持 ${maxKb}KB`,
   invalidFileSize: '无效的文件大小',
-  bodyTooLarge: (maxKb: number) => `请求体过大，最大支持 ${maxKb}KB`,
   passwordWrong: '密码错误',
   passwordUnconfigured: '未配置管理员密码：请先配置 ADMIN_PASSWORD',
-  unauthorized: '未授权',
-  fileMissing: '文件不存在',
   quotaExceeded: (usedMb: number, limitMb: number) => `存储配额不足（已用 ${usedMb}MB / 上限 ${limitMb}MB）`,
   operationFailed: '操作失败',
   internal: '服务器内部错误',
@@ -130,11 +125,13 @@ export function formatFileSize(bytes: number): string {
   return `${bytes} B`;
 }
 
-export const mbOf = (bytes: number) => Math.floor(bytes / 1024 / 1024);
-export const tooLarge = (maxSize: number) => new HttpError(413, `文件过大，最大 ${mbOf(maxSize)}MB`);
+export const tooLarge = (maxSize: number) =>
+  new HttpError(413, `文件过大，最大 ${Math.floor(maxSize / 1024 / 1024)}MB`);
 
 export function getClientIp(headers: Headers): string {
   return (
+    headers.get('x-fcb-client-ip') ??
+    headers.get('eo-connecting-ip') ??
     headers.get('cf-connecting-ip') ??
     headers.get('x-real-ip') ??
     headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
@@ -220,12 +217,15 @@ export function contentDisposition(filename: string): string {
 
 export function resolveExpire(
   input: Record<string, unknown>,
-  config: { defaultExpireDays: number },
+  config: Pick<RuntimeConfig, 'defaultExpireDays'>,
 ): { expireAt: number; maxDownloads: number } {
-  const rawValue = input['expire_value'] ?? input['expireValue'] ?? input['expire_days'] ?? input['expireDays'];
-  const rawStyle = input['expire_style'] ?? input['expireStyle'];
-  const rawMax = input['max_downloads'] ?? input['maxDownloads'];
-  const parsed = rawValue === undefined || rawValue === null || rawValue === '' ? config.defaultExpireDays : toInt(rawValue, config.defaultExpireDays);
+  const rawValue = input['expire_value'];
+  const rawStyle = input['expire_style'];
+  const rawMax = input['max_downloads'];
+  const parsed =
+    rawValue === undefined || rawValue === null || rawValue === ''
+      ? config.defaultExpireDays
+      : toInt(rawValue, config.defaultExpireDays);
   const value = Math.min(1_000_000, Math.max(1, parsed || config.defaultExpireDays));
   const style = typeof rawStyle === 'string' ? rawStyle : 'day';
   const now = Date.now();

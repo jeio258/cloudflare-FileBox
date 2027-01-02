@@ -1,4 +1,4 @@
-import type { FileRecord } from '../types';
+import type { FileFilters, FileRecord } from '../types';
 import {
   ADMIN_PAGE_SIZE,
   CODE_LENGTH,
@@ -335,7 +335,7 @@ export function errorPage(title: string, message: string, wallpaperUrl = ''): st
     <div class="header"><h1>${escapeHtml(title)}</h1></div>
     <p style="text-align:center">${escapeHtml(message)}</p>
     <a href="/" class="btn btn-secondary" style="margin-top:16px">返回</a>`;
-  return layout(escapeHtml(title), card(content), false, wallpaperUrl, 'Cloudflare FileBox 页面提示。');
+  return layout(title, card(content), false, wallpaperUrl, 'Cloudflare FileBox 页面提示。');
 }
 
 export function adminLoginPage(error?: string, wallpaperUrl = ''): string {
@@ -360,18 +360,11 @@ const SORT_LABELS: Record<string, string> = {
   leastDownloaded: '下载最少',
 };
 
-interface Filters {
-  keyword: string;
-  dateFrom: string;
-  dateTo: string;
-  sort: string;
-}
-
 export function adminPanel(
   files: FileRecord[],
   total: number,
   page: number,
-  filters: Filters,
+  filters: FileFilters,
   storage?: { used: number; limit: number },
   wallpaperUrl = '',
 ): string {
