@@ -6,7 +6,7 @@ import { registerPageRoutes } from './routes/pages';
 import { registerStaticRoutes } from './routes/static';
 import { registerApiRoutes } from './routes/api';
 import { registerAdminRoutes } from './routes/admin';
-import { maybeCompress, withResponseHeaders } from './respond';
+import { withResponseHeaders } from './respond';
 import { MESSAGES, publicMessage, statusOf } from './utils';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 
@@ -19,8 +19,7 @@ export const app = new Hono<{ Bindings: Env }>();
 
 app.use('*', async (c, next) => {
   await next();
-  const withHeaders = withResponseHeaders(c.res, { apiPath: c.req.path.startsWith('/api/'), env: c.env });
-  c.res = await maybeCompress(c.req.raw, withHeaders);
+  c.res = withResponseHeaders(c.res, { apiPath: c.req.path.startsWith('/api/'), env: c.env });
 });
 
 app.onError((err, c) => {

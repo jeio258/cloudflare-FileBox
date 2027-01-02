@@ -5,7 +5,7 @@
 ## 架构
 
 - 页面：`GET /`、`/r/:code`、`/admin`、`/admin/settings`
-- 静态资源：样式构建期压缩后内联在 HTML；`/static/home.js` 带内容哈希并长期不可变缓存；HTML 响应启用 gzip（`Vary: Accept-Encoding`）
+- 静态资源：样式构建期压缩后内联在 HTML；`/static/home.js` 带内容哈希并长期不可变缓存
 - 平台适配：
   - Cloudflare Workers：`entries/workers.ts`，Data 使用 D1 绑定（`DB`），缓存使用 Cache API，Cron 每 30 分钟执行清理
   - Cloudflare Pages：`entries/pages.ts`，Data 使用 D1 绑定，清理在请求处理中触发（30 分钟锁）

@@ -91,25 +91,3 @@ export function fileFilters(c: Ctx): FileFilters {
     sort: FILTER_SORTS.includes(sortRaw) ? sortRaw : 'newest',
   };
 }
-
-export async function maybeCompress(request: Request, res: Response): Promise<Response> {
-  if (res.status !== 200 || request.method !== 'GET') return res;
-  const type = res.headers.get('content-type') ?? '';
-  if (!/^text\/html/i.test(type)) return res;
-  if (res.headers.has('content-encoding') || res.headers.has('content-range')) return res;
-  const accept = request.headers.get('accept-encoding') ?? '';
-  if (!/\bgzip\b/i.test(accept)) return res;
-  const raw = await res.arrayBuffer();
-  if (raw.byteLength < 1024) {
-    return new Response(raw, { status: res.status, statusText: res.statusText, headers: res.headers });
-  }
-  const gzip = await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
-  const headers = new Headers(res.headers);
-  headers.set('Content-Encoding', 'gzip');
-  headers.set('Content-Length', String(gzip.byteLength));
-  const vary = headers.get('Vary');
-  if (vary) {
-    if (!/accept-encoding/i.test(vary)) headers.set('Vary', `${vary}, Accept-Encoding`);
-  } else headers.set('Vary', 'Accept-Encoding');
-  return new Response(gzip, { status: res.status, statusText: res.statusText, headers });
-}
