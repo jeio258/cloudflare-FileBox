@@ -56,6 +56,8 @@ Pages 项目同样绑定 D1 `DB` 与 R2 `FILE_STORE`，清理在请求处理中�
 
 ### EdgeOne Makers
 
+Git 自动部署（Production 关联 `master`）控制台配置：框架预设 `Hono`、根目录 `./`、安装命令 `npm install`、构建命令 `npm run build:edgeone`、输出目录 `public`、Node.js `22.11.0`。`cloud-functions/` 已提交入库，平台在运行构建命令前据此启用 Node 函数构建器；`npm run build:edgeone` 生成云函数入口与 `public/robots.txt`。
+
 ```bash
 npm run build:edgeone
 makers login --site global

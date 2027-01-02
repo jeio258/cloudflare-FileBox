@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { build } from 'esbuild';
-import { copyFileSync, mkdirSync } from 'node:fs';
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -24,4 +24,8 @@ if (result.errors.length) process.exit(1);
 const outfile = resolve(functionsDir, '[[default]].js');
 copyFileSync(outfile, resolve(functionsDir, 'index.js'));
 
-console.log('[build:edgeone] cloud-functions/{index,[[default]]}.js 已生成');
+const publicDir = resolve(root, 'public');
+mkdirSync(publicDir, { recursive: true });
+writeFileSync(resolve(publicDir, 'robots.txt'), 'User-agent: *\nAllow: /\n');
+
+console.log('[build:edgeone] cloud-functions/{index,[[default]]}.js 与 public/robots.txt 已生成');

@@ -1,5 +1,10 @@
 # 更新日志
 
+## 2.6.4
+
+- 对齐 EdgeOne Makers Git 自动部署：控制台构建命令使用 `npm run build:edgeone`，输出目录 `public`（含 `robots.txt`），Node.js `22.11.0`；`cloud-functions/` 入库使平台在构建前识别 Node 函数构建器，由云函数接管首页、API 与取件页路由。
+- EdgeOne 与 Cloudflare Pages 统一提供 `/robots.txt`（带边缘缓存）。
+
 ## 2.6.3
 
 - 减少 D1 跨区往返：`POST /api/uploads/plan` 将配额读取、限流计数、取件码占用判断、过期清理与会话写入合并为单次 D1 batch（原 4 次串行操作）。

@@ -5,6 +5,18 @@ import { cachedAsset } from '../cache';
 import { IMMUTABLE_CACHE } from '../respond';
 
 export function registerStaticRoutes(app: Hono<{ Bindings: Env }>): void {
+  app.get('/robots.txt', (c) =>
+    cachedAsset(
+      c,
+      async () =>
+        new Response('User-agent: *\nAllow: /\n', {
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'public, max-age=3600',
+          },
+        }),
+    ),
+  );
   app.get('/static/home.js', (c) =>
     cachedAsset(
       c,

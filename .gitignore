@@ -12,4 +12,4 @@ worker-configuration.d.ts
 .env
 .edgeone/*
 .tef_dist/*
-cloud-functions/
+public/
