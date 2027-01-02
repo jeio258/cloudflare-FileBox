@@ -10,7 +10,7 @@
   - Cloudflare Workers：`entries/workers.ts`，Data 使用 D1 绑定（`DB`），缓存使用 Cache API，Cron 每 30 分钟执行清理
   - Cloudflare Pages：`entries/pages.ts`，Data 使用 D1 绑定，清理在请求处理中触发（30 分钟锁）
   - EdgeOne Makers：`entries/edgeone.ts`，Data 通过 HTTPS 访问 D1（`CF_API_TOKEN`），清理在请求处理中触发（30 分钟锁），构建产物为 `cloud-functions/{index,[[default]]}.js`
-- 数据库：`src/db.ts` 统一使用 `SqlDatabase` 接口；Cloudflare 通过 `src/d1-binding.ts` 包装原生 D1 绑定，EdgeOne 通过 `src/d1-http.ts` 调用 D1 HTTP `/query` 与 `/query/batch`
+- 数据库：`src/db.ts` 统一使用 `SqlDatabase` 接口，上传计划、文本取件页与文本落库使用单次 `batch` 合并往返；Cloudflare 通过 `src/d1-binding.ts` 包装原生 D1 绑定，EdgeOne 通过 `src/d1-http.ts` 调用 D1 HTTP `/query` 与 `/query/batch`
 - 对象存储：
   - 配置 `S3_ENDPOINT`、`S3_BUCKET`、`S3_REGION`、`S3_ACCESS_KEY_ID`、`S3_ACCESS_KEY_SECRET` 时使用该 S3 兼容存储（按端点识别 OSS/R2），上传为预签名直传，下载与缩略图为 302 预签名直链
   - 未配置 S3 且存在 Cloudflare R2 绑定时使用 R2 绑定：分片通过 `PUT /api/uploads/:id/parts/:index` 上传，下载经签名会话 Cookie 重定向到 `/api/stream/:code` 流式输出（支持 Range）

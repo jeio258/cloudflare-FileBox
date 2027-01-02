@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import type { Env } from '../types';
 import { CONFIG_READ_KEYS, configFromSettings, getConfig } from '../config';
-import { getFileWithSettings, incrementDownloads } from '../db';
+import { getFileViewWithSettings } from '../db';
 import { homePage, retrievePage, filePage, errorPage } from '../templates/pages';
 import { turnstileConfigured, turnstileSiteKey } from '../turnstile';
 import { CHUNK_SIZE, getClientIp, isValidCode, MESSAGES } from '../utils';
@@ -46,7 +46,9 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       }
       return c.html(retrievePage(code, wallpaper));
     }
-    const { file, settings } = await getFileWithSettings(c.env.DB, code, CONFIG_READ_KEYS);
+    const purpose = `${c.req.header('sec-purpose') ?? ''} ${c.req.header('purpose') ?? ''}`.toLowerCase();
+    const counting = c.req.method === 'GET' && !purpose.includes('prefetch') && !purpose.includes('prerender');
+    const { file, settings, counted } = await getFileViewWithSettings(c.env.DB, code, CONFIG_READ_KEYS, counting);
     const config = configFromSettings(settings);
     if (!file) {
       noStore(c);
@@ -60,10 +62,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       return c.html(filePage(file, baseUrl, config.wallpaperUrl));
     }
     noStore(c);
-    const purpose = `${c.req.header('sec-purpose') ?? ''} ${c.req.header('purpose') ?? ''}`.toLowerCase();
-    const counting = c.req.method === 'GET' && !purpose.includes('prefetch') && !purpose.includes('prerender');
     if (counting) {
-      const counted = await incrementDownloads(c.env.DB, code);
       if (!counted) {
         return c.html(filePage(file, baseUrl, config.wallpaperUrl, { error: '该内容已达最大查看次数。' }));
       }

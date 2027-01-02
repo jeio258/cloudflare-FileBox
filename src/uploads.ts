@@ -15,6 +15,8 @@ import {
   MAX_TEXT_FORM_BYTES,
   MAX_THUMB_BYTES,
   MESSAGES,
+  RATE_LIMITS,
+  RATE_WINDOW_MS,
   UPLOAD_SESSION_TTL_MS,
   fileKey,
   generateCode,
@@ -32,8 +34,8 @@ import { getConfig } from './config';
 import {
   claimUploadForCleanup,
   codeInUse,
+  commitUploadPlan,
   completeUploadToFile,
-  createUploadSession,
   deleteUploadSession,
   getActiveFileByCode,
   getStorageUsed,
@@ -107,12 +109,10 @@ export async function planUpload(env: Env, request: Request): Promise<UploadPlan
   await assertUploadAllowed(env, config, request);
   const body = await readJsonBody(request);
   await assertTurnstile(env, config.turnstileEnabled, request, stringField(body, 'turnstile') || undefined);
-  await enforceRate(env.DB, 'upload', clientIpOf(request));
 
   const size = Number(body.size);
   if (!Number.isSafeInteger(size) || size <= 0) throw new HttpError(422, MESSAGES.invalidFileSize);
   if (size > config.maxSize) throw tooLarge(config.maxSize);
-  await assertQuota(env, config, size);
 
   const kind = primaryStorageKind(env);
   const store = kind ? storageFor(env, kind) : null;
@@ -122,16 +122,17 @@ export async function planUpload(env: Env, request: Request): Promise<UploadPlan
   const mimeType = normalizeMimeType(stringField(body, 'mime'));
   const expire = resolveExpire(body, config);
   const requestedCode = stringField(body, 'code').trim();
+  if (requestedCode && !isValidCode(requestedCode)) throw new HttpError(422, MESSAGES.codeFormat);
   const ip = clientIpOf(request);
   const presigned = presignAvailable(env, kind);
   const mode: UploadMode = presigned ? modeOf(size) : 'multipart';
   const totalParts = mode === 'single' ? 1 : Math.ceil(size / CHUNK_SIZE);
   const now = Date.now();
   const maxAttempts = requestedCode ? 1 : 5;
-  let lastError: HttpError | null = null;
+  const rate = { bucket: RATE_LIMITS.upload.bucket, ip, max: RATE_LIMITS.upload.max, windowMs: RATE_WINDOW_MS };
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const code = await reserveCode(env, requestedCode);
+    const code = requestedCode || generateCode();
     const key = fileKey(code);
     const uploadId = crypto.randomUUID();
     let remoteUploadId = '';
@@ -151,34 +152,56 @@ export async function planUpload(env: Env, request: Request): Promise<UploadPlan
       totalParts,
     } satisfies Omit<UploadSession, 'remoteUploadId' | 'mode'>;
     try {
+      let uploadUrl: string | undefined;
+      let parts: UploadPartUrl[] | undefined;
       if (mode === 'single') {
-        const uploadUrl = (await store.presignPut(key)) ?? '';
+        uploadUrl = (await store.presignPut(key)) ?? '';
         if (!uploadUrl) throw new HttpError(500, MESSAGES.operationFailed);
-        await createUploadSession(env.DB, { ...base, remoteUploadId: '', mode });
-        return { uploadId, code, storage: kind, mode, uploadUrl, partSize: CHUNK_SIZE, totalParts };
-      }
-      remoteUploadId = await store.initMultipart(key, mimeType);
-      const parts: UploadPartUrl[] = [];
-      if (presigned) {
-        for (let partNumber = 1; partNumber <= totalParts; partNumber++) {
-          const url = await store.presignPart(key, remoteUploadId, partNumber);
-          if (!url) throw new HttpError(500, MESSAGES.operationFailed);
-          parts.push({ partNumber, url });
+      } else {
+        remoteUploadId = await store.initMultipart(key, mimeType);
+        if (presigned) {
+          parts = [];
+          for (let partNumber = 1; partNumber <= totalParts; partNumber++) {
+            const url = await store.presignPart(key, remoteUploadId, partNumber);
+            if (!url) throw new HttpError(500, MESSAGES.operationFailed);
+            parts.push({ partNumber, url });
+          }
         }
       }
-      await createUploadSession(env.DB, { ...base, remoteUploadId, mode });
-      if (presigned) {
-        return { uploadId, code, storage: kind, mode, partSize: CHUNK_SIZE, totalParts, parts };
+      const committed = await commitUploadPlan(
+        env.DB,
+        { ...base, remoteUploadId, mode },
+        rate,
+        config.maxTotalStorage,
+      );
+      if (committed.status === 'ok') {
+        if (mode === 'single') {
+          return { uploadId, code, storage: kind, mode, uploadUrl: uploadUrl!, partSize: CHUNK_SIZE, totalParts };
+        }
+        if (presigned) {
+          return { uploadId, code, storage: kind, mode, partSize: CHUNK_SIZE, totalParts, parts };
+        }
+        return { uploadId, code, storage: kind, mode, partSize: CHUNK_SIZE, totalParts };
       }
-      return { uploadId, code, storage: kind, mode, partSize: CHUNK_SIZE, totalParts };
+      if (committed.status === 'conflict' && !requestedCode) {
+        if (remoteUploadId) await store.abortMultipart(key, remoteUploadId).catch(() => {});
+        continue;
+      }
+      if (committed.status === 'rate') throw new HttpError(429, RATE_LIMITS.upload.message);
+      if (committed.status === 'quota') {
+        throw new HttpError(
+          507,
+          MESSAGES.quotaExceeded(Math.ceil(committed.used / 1048576), Math.ceil(config.maxTotalStorage / 1048576)),
+        );
+      }
+      throw new HttpError(409, MESSAGES.codeTaken);
     } catch (error) {
       if (remoteUploadId) await store.abortMultipart(key, remoteUploadId).catch(() => {});
-      if (!(error instanceof HttpError)) throw new HttpError(502, MESSAGES.operationFailed);
-      if (requestedCode || error.status !== 409) throw error;
-      lastError = error;
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(502, MESSAGES.operationFailed);
     }
   }
-  throw lastError ?? new HttpError(500, MESSAGES.codeGenerateFailed);
+  throw new HttpError(500, MESSAGES.codeGenerateFailed);
 }
 
 export async function uploadR2Part(

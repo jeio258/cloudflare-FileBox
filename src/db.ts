@@ -150,6 +150,10 @@ export async function claimMaintenanceLock(db: SqlDatabase, key: string, interva
   return (res.meta.changes ?? 0) > 0;
 }
 
+export function rateKey(bucket: string, ip: string): string {
+  return `${bucket}:${ip || 'unknown'}`;
+}
+
 export async function consumeRate(
   db: SqlDatabase,
   bucket: string,
@@ -157,7 +161,7 @@ export async function consumeRate(
   max: number,
   windowMs: number,
 ): Promise<boolean> {
-  const key = `${bucket}:${ip || 'unknown'}`;
+  const key = rateKey(bucket, ip);
   const now = Date.now();
   const reset = now + windowMs;
   const row = await db
@@ -173,20 +177,36 @@ export async function consumeRate(
   return (row?.count ?? 0) <= max;
 }
 
-export async function getFileWithSettings(
+export async function getFileViewWithSettings(
   db: SqlDatabase,
   code: string,
   keys: string[],
-): Promise<{ file: FileRecord | null; settings: Record<string, string> }> {
+  countText: boolean,
+): Promise<{ file: FileRecord | null; settings: Record<string, string>; counted: boolean }> {
   const placeholders = keys.map(() => '?').join(',');
-  const [fileRes, settingsRes] = await db.batch([
-    db.prepare('SELECT * FROM files WHERE code = ? AND expire_at > ?').bind(code, Date.now()),
+  const now = Date.now();
+  const statements = [
+    db.prepare('SELECT * FROM files WHERE code = ? AND expire_at > ?').bind(code, now),
     db.prepare(`SELECT key, value FROM settings WHERE key IN (${placeholders})`).bind(...keys),
-  ]);
-  const row = rowsOf<FileRow>(fileRes)[0];
+  ];
+  if (countText) {
+    statements.push(
+      db
+        .prepare(
+          `UPDATE files SET downloads = downloads + 1
+           WHERE code = ? AND expire_at > ? AND is_text = 1 AND (max_downloads < 0 OR downloads < max_downloads)
+           RETURNING downloads`,
+        )
+        .bind(code, now),
+    );
+  }
+  const results = await db.batch(statements);
+  const row = rowsOf<FileRow>(results[0])[0];
+  const counted = countText ? rowsOf<{ downloads?: number }>(results[2]).length > 0 : false;
   return {
     file: row ? toFile(row) : null,
-    settings: mapSettings(rowsOf<SettingRow>(settingsRes)),
+    settings: mapSettings(rowsOf<SettingRow>(results[1])),
+    counted,
   };
 }
 
@@ -217,39 +237,83 @@ export async function codeInUse(db: SqlDatabase, code: string, excludeUploadId =
   return Boolean(row);
 }
 
-export async function createUploadSession(db: SqlDatabase, s: UploadSession): Promise<void> {
+export type UploadPlanCommitResult =
+  | { status: 'ok' }
+  | { status: 'rate' }
+  | { status: 'quota'; used: number }
+  | { status: 'conflict' };
+
+export async function commitUploadPlan(
+  db: SqlDatabase,
+  session: UploadSession,
+  rate: { bucket: string; ip: string; max: number; windowMs: number },
+  quotaLimit: number,
+): Promise<UploadPlanCommitResult> {
   const now = Date.now();
+  const key = rateKey(rate.bucket, rate.ip);
+  const reset = now + rate.windowMs;
+  const hasQuota = quotaLimit > 0;
+  const quotaSql = hasQuota ? ' AND (SELECT COALESCE(SUM(size), 0) FROM files WHERE expire_at > ?) + ? <= ?' : '';
+  const insert = db
+    .prepare(
+      `INSERT INTO uploads(id, code, name, size, mime, expire_at, max_downloads, created_at, expires_at, ip, storage, part_size, total_parts, remote_upload_id, mode)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE NOT EXISTS (SELECT 1 FROM files WHERE code = ? AND expire_at > ?)
+         AND NOT EXISTS (SELECT 1 FROM uploads WHERE code = ? AND expires_at > ?)
+         AND (SELECT count FROM rate_limits WHERE key = ?) <= ?${quotaSql}`,
+    )
+    .bind(
+      session.id,
+      session.code,
+      session.filename,
+      session.size,
+      session.mimeType,
+      session.expireAt,
+      session.maxDownloads,
+      session.createdAt,
+      session.expiresAt,
+      session.clientIp,
+      session.storage,
+      session.partSize,
+      session.totalParts,
+      session.remoteUploadId,
+      session.mode,
+      session.code,
+      now,
+      session.code,
+      now,
+      key,
+      rate.max,
+      ...(hasQuota ? [now, session.size, quotaLimit] : []),
+    );
+  let results;
   try {
-    await db.batch([
-      db.prepare('DELETE FROM files WHERE code = ? AND expire_at <= ?').bind(s.code, now),
-      db.prepare('DELETE FROM uploads WHERE code = ? AND expires_at <= ?').bind(s.code, now),
+    results = await db.batch([
+      db.prepare('SELECT COALESCE(SUM(size), 0) AS used FROM files WHERE expire_at > ?').bind(now),
       db
         .prepare(
-          `INSERT INTO uploads(id, code, name, size, mime, expire_at, max_downloads, created_at, expires_at, ip, storage, part_size, total_parts, remote_upload_id, mode)
-           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO rate_limits(key, count, reset_at) VALUES(?, 1, ?)
+           ON CONFLICT(key) DO UPDATE SET
+             count = CASE WHEN reset_at <= ? THEN 1 ELSE count + 1 END,
+             reset_at = CASE WHEN reset_at <= ? THEN ? ELSE reset_at END
+           RETURNING count`,
         )
-        .bind(
-          s.id,
-          s.code,
-          s.filename,
-          s.size,
-          s.mimeType,
-          s.expireAt,
-          s.maxDownloads,
-          s.createdAt,
-          s.expiresAt,
-          s.clientIp,
-          s.storage,
-          s.partSize,
-          s.totalParts,
-          s.remoteUploadId,
-          s.mode,
-        ),
+        .bind(key, reset, now, now, reset),
+      db.prepare('DELETE FROM files WHERE code = ? AND expire_at <= ?').bind(session.code, now),
+      db.prepare('DELETE FROM uploads WHERE code = ? AND expires_at <= ?').bind(session.code, now),
+      insert,
     ]);
   } catch (e) {
-    if (isUniqueViolation(e)) throw new HttpError(409, MESSAGES.codeTaken);
+    if (isUniqueViolation(e)) return { status: 'conflict' };
     throw e;
   }
+  const inserted = Number(results[4]?.meta?.changes ?? 0);
+  if (inserted > 0) return { status: 'ok' };
+  const rateCount = Number(rowsOf<{ count?: number }>(results[1])[0]?.count ?? 0);
+  const used = Number(rowsOf<{ used?: number }>(results[0])[0]?.used ?? 0);
+  if (rateCount > rate.max) return { status: 'rate' };
+  if (hasQuota && used + session.size > quotaLimit) return { status: 'quota', used };
+  return { status: 'conflict' };
 }
 
 export async function getUploadSession(db: SqlDatabase, id: string): Promise<UploadSession | null> {
@@ -313,40 +377,30 @@ export async function insertTextFile(
   },
 ): Promise<void> {
   const now = Date.now();
-  await db.prepare('DELETE FROM files WHERE code = ? AND expire_at <= ?').bind(file.code, now).run();
   try {
-    await db
-      .prepare(
-        `INSERT INTO files(code, name, size, mime, expire_at, max_downloads, downloads, created_at, ip, is_text, has_thumb, storage, text_body)
-         VALUES(?, ?, ?, 'text/plain', ?, ?, 0, ?, ?, 1, 0, ?, ?)`,
-      )
-      .bind(
-        file.code,
-        file.filename,
-        file.size,
-        file.expireAt,
-        file.maxDownloads,
-        now,
-        file.clientIp,
-        file.storage,
-        file.text,
-      )
-      .run();
+    await db.batch([
+      db.prepare('DELETE FROM files WHERE code = ? AND expire_at <= ?').bind(file.code, now),
+      db
+        .prepare(
+          `INSERT INTO files(code, name, size, mime, expire_at, max_downloads, downloads, created_at, ip, is_text, has_thumb, storage, text_body)
+           VALUES(?, ?, ?, 'text/plain', ?, ?, 0, ?, ?, 1, 0, ?, ?)`,
+        )
+        .bind(
+          file.code,
+          file.filename,
+          file.size,
+          file.expireAt,
+          file.maxDownloads,
+          now,
+          file.clientIp,
+          file.storage,
+          file.text,
+        ),
+    ]);
   } catch (e) {
     if (isUniqueViolation(e)) throw new HttpError(409, MESSAGES.codeTaken);
     throw e;
   }
-}
-
-export async function incrementDownloads(db: SqlDatabase, code: string): Promise<boolean> {
-  const res = await db
-    .prepare(
-      `UPDATE files SET downloads = downloads + 1
-       WHERE code = ? AND expire_at > ? AND (max_downloads < 0 OR downloads < max_downloads)`,
-    )
-    .bind(code, Date.now())
-    .run();
-  return (res.meta.changes ?? 0) > 0;
 }
 
 export async function consumeDownload(db: SqlDatabase, code: string): Promise<FileRecord | null> {
